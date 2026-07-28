@@ -25,7 +25,12 @@ export function assignTables(
     .sort((a, b) => a.seats - b.seats || a.sortOrder - b.sortOrder)[0];
   if (single) return [single.id];
 
-  const joinables = free.filter((t) => t.joinable && t.area !== null);
+  // Mesas sem área ("sem-área") formam o seu próprio grupo juntável: a guarda
+  // `a.area !== b.area` abaixo impede na mesma juntar uma sem-área com uma que
+  // tenha área. Antes filtrava-se `t.area !== null`, o que deixava as lojas que
+  // não configuram áreas sem poder juntar mesas — grupos > maior mesa única
+  // ficavam sempre indisponíveis.
+  const joinables = free.filter((t) => t.joinable);
   let best: { ids: [string, string]; waste: number; sum: number } | null = null;
   for (let i = 0; i < joinables.length; i++) {
     for (let j = i + 1; j < joinables.length; j++) {

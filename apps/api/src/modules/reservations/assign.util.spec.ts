@@ -27,9 +27,17 @@ describe('assignTables', () => {
     const ts = [T('a4', 4, { joinable: true }), T('b4', 4, { joinable: true }), T('c6', 6, { joinable: true })];
     expect(assignTables(ts, new Set(), 8, 'ONLINE')!.sort()).toEqual(['a4', 'b4']);
   });
-  it('não junta áreas diferentes nem area null', () => {
-    const ts = [T('a', 4, { joinable: true, area: 'Sala' }), T('b', 4, { joinable: true, area: 'Esplanada' }), T('c', 4, { joinable: true, area: null })];
+  it('não junta áreas diferentes', () => {
+    const ts = [T('a', 4, { joinable: true, area: 'Sala' }), T('b', 4, { joinable: true, area: 'Esplanada' })];
     expect(assignTables(ts, new Set(), 8, 'ONLINE')).toBeNull();
+  });
+  it('junta duas mesas SEM área (a "sem-área" é o seu próprio grupo)', () => {
+    const ts = [T('a', 4, { joinable: true, area: null }), T('b', 4, { joinable: true, area: null })];
+    expect(assignTables(ts, new Set(), 5, 'ONLINE')!.sort()).toEqual(['a', 'b']);
+  });
+  it('não junta uma mesa sem área com uma que tem área', () => {
+    const ts = [T('a', 4, { joinable: true, area: null }), T('s', 4, { joinable: true, area: 'Sala' })];
+    expect(assignTables(ts, new Set(), 5, 'ONLINE')).toBeNull();
   });
   it('ONLINE ignora bookableOnline=false; MANUAL vê-a', () => {
     const ts = [T('vip', 6, { bookableOnline: false })];
