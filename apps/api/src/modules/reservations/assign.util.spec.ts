@@ -47,4 +47,20 @@ describe('assignTables', () => {
   it('grupo maior que tudo → null', () => {
     expect(assignTables([T('m4', 4, { joinable: true }), T('m6', 6, { joinable: true })], new Set(), 20, 'ONLINE')).toBeNull();
   });
+  it('junta 3 mesas quando nem única nem par servem (12 com mesas de 4)', () => {
+    const ts = [T('a', 4, { joinable: true }), T('b', 4, { joinable: true }), T('c', 4, { joinable: true })];
+    expect(assignTables(ts, new Set(), 12, 'ONLINE')!.sort()).toEqual(['a', 'b', 'c']);
+  });
+  it('par ANTES de trio: 8 pessoas com três mesas de 4 → só duas', () => {
+    const ts = [T('a', 4, { joinable: true }), T('b', 4, { joinable: true }), T('c', 4, { joinable: true })];
+    expect(assignTables(ts, new Set(), 8, 'ONLINE')!.length).toBe(2);
+  });
+  it('não junta mais de 3 mesas: 13 pessoas com quatro mesas de 4 → null', () => {
+    const ts = [T('a', 4, { joinable: true }), T('b', 4, { joinable: true }), T('c', 4, { joinable: true }), T('d', 4, { joinable: true })];
+    expect(assignTables(ts, new Set(), 13, 'ONLINE')).toBeNull();
+  });
+  it('trio só junta a mesma área', () => {
+    const ts = [T('a', 4, { joinable: true, area: 'Sala' }), T('b', 4, { joinable: true, area: 'Sala' }), T('c', 4, { joinable: true, area: 'Esplanada' })];
+    expect(assignTables(ts, new Set(), 12, 'ONLINE')).toBeNull();
+  });
 });
