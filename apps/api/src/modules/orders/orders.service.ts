@@ -269,14 +269,16 @@ export class OrdersService {
 
   /** Atribui (ou remove, com courierId=null) o estafeta de um pedido de entrega. */
   async assignCourier(tenantId: string, id: string, courierId: string | null) {
+    // string vazia ('') comporta-se como null: "desatribuir", nunca grava '' na FK.
+    const cid = courierId || null;
     const order = await this.prisma.order.findFirst({ where: { id, tenantId } });
     if (!order) throw new NotFoundException('Encomenda não encontrada.');
     if (order.type !== OrderType.DELIVERY) throw new BadRequestException('Só pedidos de entrega têm estafeta.');
-    if (courierId) {
-      const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId, active: true }, select: { id: true } });
+    if (cid) {
+      const courier = await this.prisma.courier.findFirst({ where: { id: cid, tenantId, active: true }, select: { id: true } });
       if (!courier) throw new BadRequestException('Estafeta inválido.');
     }
-    await this.prisma.order.updateMany({ where: { id, tenantId }, data: { courierId } });
+    await this.prisma.order.updateMany({ where: { id, tenantId }, data: { courierId: cid } });
     const updated = await this.getForTenant(tenantId, id);
     this.gateway.emitOrderUpdated(tenantId, updated);
     return updated;

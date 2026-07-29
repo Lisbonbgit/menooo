@@ -251,4 +251,22 @@ describe('OrdersService.assignCourier', () => {
     expect(res).toEqual(expect.objectContaining({ courierId: null }));
     expect(gateway.emitOrderUpdated).toHaveBeenCalled();
   });
+
+  it('trata courierId string vazia (\'\') como desatribuir: não valida e grava null', async () => {
+    const { svc, prisma, base } = make();
+    const delivery = { ...base, type: OrderType.DELIVERY, courierId: 'c1' };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(delivery)
+      .mockResolvedValue({ ...delivery, courierId: null });
+    prisma.order.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    const res = await svc.assignCourier('t1', 'o1', '');
+
+    expect(prisma.courier.findFirst).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', tenantId: 't1' },
+      data: { courierId: null },
+    });
+    expect(res).toEqual(expect.objectContaining({ courierId: null }));
+  });
 });
