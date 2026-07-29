@@ -1,5 +1,5 @@
-import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { OrderStatus, Prisma } from '@prisma/client';
 import { CouriersService } from './couriers.service';
 
 jest.mock('../../common/pair-code.util', () => ({
@@ -22,6 +22,10 @@ function make() {
       updateMany: jest.fn(),
       deleteMany: jest.fn(),
     },
+    order: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+    },
     refreshToken: {
       deleteMany: jest.fn(),
     },
@@ -29,8 +33,11 @@ function make() {
     // jest.fn() acima já foram chamados ao construir o array); aqui só as aguardamos.
     $transaction: jest.fn((ops: unknown[]) => Promise.all(ops)),
   };
-  const svc = new CouriersService(prisma as any);
-  return { svc, prisma };
+  const orders = {
+    updateStatus: jest.fn(),
+  };
+  const svc = new CouriersService(prisma as any, orders as any);
+  return { svc, prisma, orders };
 }
 
 // P2002 real do Prisma exige um construtor com `code`/`clientVersion` — replicamos o mínimo aqui.
@@ -260,6 +267,81 @@ describe('CouriersService', () => {
       prisma.courier.findFirst.mockResolvedValue(null);
       await expect(svc.unpair('t1', 'c1')).rejects.toBeInstanceOf(NotFoundException);
       expect(prisma.courier.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('myOrders', () => {
+    it('resolve o estafeta por userId+tenantId e filtra os pedidos por tenantId+courierId+status', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.order.findMany.mockResolvedValue([{ id: 'o1' }]);
+      const res = await svc.myOrders('u1', 't1');
+      expect(prisma.courier.findFirst).toHaveBeenCalledWith({
+        where: { userId: 'u1', tenantId: 't1' },
+        select: { id: true },
+      });
+      expect(prisma.order.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            tenantId: 't1',
+            courierId: 'c1',
+            status: { in: [OrderStatus.READY, OrderStatus.OUT_FOR_DELIVERY] },
+          },
+        }),
+      );
+      expect(res).toEqual([{ id: 'o1' }]);
+    });
+
+    it('lança ForbiddenException quando o estafeta não resolve (userId sem Courier nesse tenant)', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue(null);
+      await expect(svc.myOrders('u-desconhecido', 't1')).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.order.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('myOrderStatus', () => {
+    it('recusa estados fora de OUT_FOR_DELIVERY/COMPLETED com BadRequestException', async () => {
+      const { svc, prisma, orders } = make();
+      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
+      await expect(
+        svc.myOrderStatus('u1', 't1', 'o1', OrderStatus.PREPARING),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.order.findFirst).not.toHaveBeenCalled();
+      expect(orders.updateStatus).not.toHaveBeenCalled();
+    });
+
+    it('recusa pedido que não é seu (não pertence ao courier/tenant) com NotFoundException', async () => {
+      const { svc, prisma, orders } = make();
+      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.order.findFirst.mockResolvedValue(null);
+      await expect(
+        svc.myOrderStatus('u1', 't1', 'o-outro', OrderStatus.COMPLETED),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.order.findFirst).toHaveBeenCalledWith({
+        where: { id: 'o-outro', tenantId: 't1', courierId: 'c1' },
+        select: { id: true },
+      });
+      expect(orders.updateStatus).not.toHaveBeenCalled();
+    });
+
+    it('no caminho válido delega em orders.updateStatus (reutiliza transições + emails + socket)', async () => {
+      const { svc, prisma, orders } = make();
+      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.order.findFirst.mockResolvedValue({ id: 'o1' });
+      orders.updateStatus.mockResolvedValue({ id: 'o1', status: OrderStatus.OUT_FOR_DELIVERY });
+      const res = await svc.myOrderStatus('u1', 't1', 'o1', OrderStatus.OUT_FOR_DELIVERY);
+      expect(orders.updateStatus).toHaveBeenCalledWith('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY);
+      expect(res).toEqual({ id: 'o1', status: OrderStatus.OUT_FOR_DELIVERY });
+    });
+
+    it('lança ForbiddenException quando o estafeta não resolve, antes de validar o estado', async () => {
+      const { svc, prisma, orders } = make();
+      prisma.courier.findFirst.mockResolvedValue(null);
+      await expect(
+        svc.myOrderStatus('u-desconhecido', 't1', 'o1', OrderStatus.COMPLETED),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(orders.updateStatus).not.toHaveBeenCalled();
     });
   });
 });

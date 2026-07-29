@@ -1,14 +1,18 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import * as argon2 from 'argon2';
-import { Prisma } from '@prisma/client';
+import { OrderStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { generatePairCode, PAIR_CODE_TTL_MS } from '../../common/pair-code.util';
 import { CreateCourierDto } from './dto/create-courier.dto';
 import { UpdateCourierDto } from './dto/update-courier.dto';
+import { OrdersService } from '../orders/orders.service';
 
 @Injectable()
 export class CouriersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly orders: OrdersService,
+  ) {}
 
   async list(tenantId: string) {
     const rows = await this.prisma.courier.findMany({
@@ -114,5 +118,40 @@ export class CouriersService {
       }),
     ]);
     return { ok: true };
+  }
+
+  // ==========================================================================
+  // Sessão do estafeta (app pareada) — vê e atualiza só os SEUS pedidos
+  // ==========================================================================
+
+  private async resolveCourier(userId: string, tenantId: string) {
+    const courier = await this.prisma.courier.findFirst({ where: { userId, tenantId }, select: { id: true } });
+    if (!courier) throw new ForbiddenException('Sessão de estafeta inválida.');
+    return courier.id;
+  }
+
+  async myOrders(userId: string, tenantId: string) {
+    const courierId = await this.resolveCourier(userId, tenantId);
+    return this.prisma.order.findMany({
+      where: { tenantId, courierId, status: { in: [OrderStatus.READY, OrderStatus.OUT_FOR_DELIVERY] } },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true, number: true, status: true, type: true, createdAt: true,
+        customerName: true, customerPhone: true,
+        deliveryAddress: true, deliveryCity: true, deliveryZipCode: true, notes: true,
+        total: true, paymentMethod: true, changeFor: true,
+        items: { select: { name: true, quantity: true, modifiers: { select: { name: true } } } },
+      },
+    });
+  }
+
+  async myOrderStatus(userId: string, tenantId: string, id: string, status: OrderStatus) {
+    const courierId = await this.resolveCourier(userId, tenantId);
+    if (status !== OrderStatus.OUT_FOR_DELIVERY && status !== OrderStatus.COMPLETED) {
+      throw new BadRequestException('Estado não permitido.');
+    }
+    const owns = await this.prisma.order.findFirst({ where: { id, tenantId, courierId }, select: { id: true } });
+    if (!owns) throw new NotFoundException('Encomenda não encontrada.');
+    return this.orders.updateStatus(tenantId, id, status); // reusa transições + emails + socket
   }
 }
