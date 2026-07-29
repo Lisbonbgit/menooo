@@ -25,6 +25,9 @@ function make() {
     refreshToken: {
       deleteMany: jest.fn(),
     },
+    // $transaction real do Prisma recebe um array de promises já "disparadas" (os
+    // jest.fn() acima já foram chamados ao construir o array); aqui só as aguardamos.
+    $transaction: jest.fn((ops: unknown[]) => Promise.all(ops)),
   };
   const svc = new CouriersService(prisma as any);
   return { svc, prisma };
@@ -42,7 +45,7 @@ describe('CouriersService', () => {
   afterEach(() => jest.clearAllMocks());
 
   describe('list', () => {
-    it('marca paired=true só quando há refreshTokens ativos, e pendingCode conforme pairId', async () => {
+    it('marca paired=true só quando há refreshTokens ativos, e pendingCode conforme pairId + validade', async () => {
       const { svc, prisma } = make();
       prisma.courier.findMany.mockResolvedValue([
         {
@@ -53,6 +56,7 @@ describe('CouriersService', () => {
           sortOrder: 1,
           pairedAt: null,
           pairId: 'ABCD',
+          pairExpiresAt: new Date(Date.now() + 5 * 60 * 1000), // ainda válido
           user: { refreshTokens: [{ id: 'rt1' }] },
         },
         {
@@ -63,6 +67,18 @@ describe('CouriersService', () => {
           sortOrder: 2,
           pairedAt: null,
           pairId: null,
+          pairExpiresAt: null,
+          user: null,
+        },
+        {
+          id: 'c3',
+          name: 'Rui',
+          phone: null,
+          active: true,
+          sortOrder: 3,
+          pairedAt: null,
+          pairId: 'EXPI',
+          pairExpiresAt: new Date(Date.now() - 60 * 1000), // já expirou
           user: null,
         },
       ]);
@@ -75,6 +91,10 @@ describe('CouriersService', () => {
       );
       expect(rows[1]).toEqual(
         expect.objectContaining({ id: 'c2', paired: false, pendingCode: false }),
+      );
+      // código gerado mas com pairExpiresAt no passado → já não deve contar como pendente
+      expect(rows[2]).toEqual(
+        expect.objectContaining({ id: 'c3', paired: false, pendingCode: false }),
       );
     });
   });
@@ -159,19 +179,18 @@ describe('CouriersService', () => {
   });
 
   describe('pairCode', () => {
-    it('gera id+secret, guarda o hash argon2 e devolve só o display', async () => {
+    it('gera id+secret, guarda o hash argon2 e devolve só o display (escrita isolada por tenantId)', async () => {
       const { svc, prisma } = make();
-      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
       (generatePairCode as jest.Mock).mockReturnValue({
         id: 'ABCD',
         secret: 'EFGH1234',
         display: 'ABCD-EFGH-1234',
       });
-      prisma.courier.update.mockResolvedValue({});
+      prisma.courier.updateMany.mockResolvedValue({ count: 1 });
       const res = await svc.pairCode('t1', 'c1');
       expect(argon2.hash).toHaveBeenCalledWith('EFGH1234');
-      expect(prisma.courier.update).toHaveBeenCalledWith({
-        where: { id: 'c1' },
+      expect(prisma.courier.updateMany).toHaveBeenCalledWith({
+        where: { id: 'c1', tenantId: 't1' },
         data: expect.objectContaining({
           pairId: 'ABCD',
           pairHash: 'hashed-secret',
@@ -185,36 +204,40 @@ describe('CouriersService', () => {
 
     it('em colisão P2002 do pairId, tenta novamente até 3x e depois desiste', async () => {
       const { svc, prisma } = make();
-      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
       (generatePairCode as jest.Mock).mockReturnValue({
         id: 'ABCD',
         secret: 'EFGH1234',
         display: 'ABCD-EFGH-1234',
       });
-      prisma.courier.update.mockRejectedValue(p2002());
+      prisma.courier.updateMany.mockRejectedValue(p2002());
       await expect(svc.pairCode('t1', 'c1')).rejects.toThrow(
         'Não foi possível gerar o código. Tenta de novo.',
       );
-      expect(prisma.courier.update).toHaveBeenCalledTimes(3);
+      expect(prisma.courier.updateMany).toHaveBeenCalledTimes(3);
     });
 
     it('recupera de uma colisão isolada (2ª tentativa é bem-sucedida)', async () => {
       const { svc, prisma } = make();
-      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
       (generatePairCode as jest.Mock)
         .mockReturnValueOnce({ id: 'AAAA', secret: 'SEC00001', display: 'AAAA-SEC0-0001' })
         .mockReturnValueOnce({ id: 'BBBB', secret: 'SEC00002', display: 'BBBB-SEC0-0002' });
-      prisma.courier.update.mockRejectedValueOnce(p2002()).mockResolvedValueOnce({});
+      prisma.courier.updateMany.mockRejectedValueOnce(p2002()).mockResolvedValueOnce({ count: 1 });
       const res = await svc.pairCode('t1', 'c1');
-      expect(prisma.courier.update).toHaveBeenCalledTimes(2);
+      expect(prisma.courier.updateMany).toHaveBeenCalledTimes(2);
       expect(res).toEqual({ display: 'BBBB-SEC0-0002' });
     });
 
-    it('lança NotFoundException quando o estafeta não existe nesse tenant', async () => {
+    it('lança NotFoundException quando o estafeta não existe nesse tenant (count=0 no updateMany)', async () => {
       const { svc, prisma } = make();
-      prisma.courier.findFirst.mockResolvedValue(null);
+      (generatePairCode as jest.Mock).mockReturnValue({
+        id: 'ABCD',
+        secret: 'EFGH1234',
+        display: 'ABCD-EFGH-1234',
+      });
+      prisma.courier.updateMany.mockResolvedValue({ count: 0 });
       await expect(svc.pairCode('t1', 'c1')).rejects.toBeInstanceOf(NotFoundException);
-      expect(prisma.courier.update).not.toHaveBeenCalled();
+      // não deve reter (404 não é P2002) — só 1 tentativa
+      expect(prisma.courier.updateMany).toHaveBeenCalledTimes(1);
     });
   });
 

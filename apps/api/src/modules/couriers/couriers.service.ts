@@ -33,7 +33,7 @@ export class CouriersService {
       sortOrder: c.sortOrder,
       paired: (c.user?.refreshTokens.length ?? 0) > 0,
       pairedAt: c.pairedAt,
-      pendingCode: !!c.pairId,
+      pendingCode: !!c.pairId && !!c.pairExpiresAt && c.pairExpiresAt.getTime() > Date.now(),
     }));
   }
 
@@ -70,22 +70,22 @@ export class CouriersService {
   }
 
   async remove(tenantId: string, id: string) {
-    // revoga a sessão do estafeta (se emparelhado) antes de apagar
+    // revoga a sessão do estafeta (se emparelhado) antes de apagar — atómico
     const courier = await this.prisma.courier.findFirst({ where: { id, tenantId }, select: { userId: true } });
     if (!courier) throw new NotFoundException('Estafeta não encontrado.');
-    if (courier.userId) await this.prisma.refreshToken.deleteMany({ where: { userId: courier.userId } });
-    await this.prisma.courier.deleteMany({ where: { id, tenantId } });
+    await this.prisma.$transaction([
+      ...(courier.userId ? [this.prisma.refreshToken.deleteMany({ where: { userId: courier.userId } })] : []),
+      this.prisma.courier.deleteMany({ where: { id, tenantId } }),
+    ]);
     return { ok: true };
   }
 
   async pairCode(tenantId: string, id: string) {
-    const courier = await this.prisma.courier.findFirst({ where: { id, tenantId }, select: { id: true } });
-    if (!courier) throw new NotFoundException('Estafeta não encontrado.');
     for (let attempt = 0; attempt < 3; attempt++) {
       const { id: pairId, secret, display } = generatePairCode();
       try {
-        await this.prisma.courier.update({
-          where: { id },
+        const res = await this.prisma.courier.updateMany({
+          where: { id, tenantId },
           data: {
             pairId,
             pairHash: await argon2.hash(secret),
@@ -93,6 +93,7 @@ export class CouriersService {
             pairAttempts: 0,
           },
         });
+        if (res.count === 0) throw new NotFoundException('Estafeta não encontrado.');
         return { display };
       } catch (e) {
         if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') continue;
@@ -105,11 +106,13 @@ export class CouriersService {
   async unpair(tenantId: string, id: string) {
     const courier = await this.prisma.courier.findFirst({ where: { id, tenantId }, select: { userId: true } });
     if (!courier) throw new NotFoundException('Estafeta não encontrado.');
-    if (courier.userId) await this.prisma.refreshToken.deleteMany({ where: { userId: courier.userId } });
-    await this.prisma.courier.updateMany({
-      where: { id, tenantId },
-      data: { pairId: null, pairHash: null, pairExpiresAt: null, pairAttempts: 0 },
-    });
+    await this.prisma.$transaction([
+      ...(courier.userId ? [this.prisma.refreshToken.deleteMany({ where: { userId: courier.userId } })] : []),
+      this.prisma.courier.updateMany({
+        where: { id, tenantId },
+        data: { pairId: null, pairHash: null, pairExpiresAt: null, pairAttempts: 0 },
+      }),
+    ]);
     return { ok: true };
   }
 }
