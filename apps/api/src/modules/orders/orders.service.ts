@@ -196,6 +196,14 @@ export class OrdersService {
       );
     }
 
+    if (
+      status === OrderStatus.OUT_FOR_DELIVERY &&
+      order.type === OrderType.DELIVERY &&
+      !order.courierId
+    ) {
+      throw new BadRequestException('Atribui um estafeta antes de enviar para entrega.');
+    }
+
     await this.prisma.order.update({ where: { id }, data: { status } });
     const updated = await this.getForTenant(tenantId, id);
     this.gateway.emitOrderUpdated(tenantId, updated);
@@ -257,6 +265,21 @@ export class OrdersService {
       case OrderStatus.CANCELLED:
         return this.mail.sendOrderCancelled(order.customerEmail, order.customerName, info);
     }
+  }
+
+  /** Atribui (ou remove, com courierId=null) o estafeta de um pedido de entrega. */
+  async assignCourier(tenantId: string, id: string, courierId: string | null) {
+    const order = await this.prisma.order.findFirst({ where: { id, tenantId } });
+    if (!order) throw new NotFoundException('Encomenda não encontrada.');
+    if (order.type !== OrderType.DELIVERY) throw new BadRequestException('Só pedidos de entrega têm estafeta.');
+    if (courierId) {
+      const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId, active: true }, select: { id: true } });
+      if (!courier) throw new BadRequestException('Estafeta inválido.');
+    }
+    await this.prisma.order.updateMany({ where: { id, tenantId }, data: { courierId } });
+    const updated = await this.getForTenant(tenantId, id);
+    this.gateway.emitOrderUpdated(tenantId, updated);
+    return updated;
   }
 
   // ==========================================================================
@@ -325,14 +348,22 @@ export class OrdersService {
     return this.prisma.order.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
-      include: { items: { include: { modifiers: true } }, dineTable: { select: { name: true } } },
+      include: {
+        items: { include: { modifiers: true } },
+        dineTable: { select: { name: true } },
+        courier: { select: { id: true, name: true } },
+      },
     });
   }
 
   async getForTenant(tenantId: string, id: string) {
     const order = await this.prisma.order.findFirst({
       where: { id, tenantId },
-      include: { items: { include: { modifiers: true } }, dineTable: { select: { name: true } } },
+      include: {
+        items: { include: { modifiers: true } },
+        dineTable: { select: { name: true } },
+        courier: { select: { id: true, name: true } },
+      },
     });
     if (!order) throw new NotFoundException('Encomenda não encontrada.');
     return order;

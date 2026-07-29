@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { OrderStatus, OrderType } from '@prisma/client';
 import { OrdersService } from './orders.service';
 
@@ -14,12 +14,17 @@ function make() {
     customerName: 'Ana',
     customerEmail: 'ana@x.pt',
     total: 17,
+    courierId: null as string | null,
     items: [{ name: 'Margherita', quantity: 2, total: 17, modifiers: [] }],
   };
   const prisma = {
     order: {
       findFirst: jest.fn(),
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    courier: {
+      findFirst: jest.fn(),
     },
     tenant: {
       findUnique: jest.fn().mockResolvedValue({
@@ -135,5 +140,115 @@ describe('OrdersService.updateStatus — emails por transição', () => {
       'Ana',
       expect.objectContaining({ type: OrderType.DELIVERY }),
     );
+  });
+});
+
+describe('OrdersService.updateStatus — guarda "exige estafeta"', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('recusa READY→OUT_FOR_DELIVERY num DELIVERY sem courierId', async () => {
+    const { svc, prisma, base } = make();
+    const delivery = { ...base, type: OrderType.DELIVERY, courierId: null, status: OrderStatus.READY };
+    prisma.order.findFirst.mockResolvedValueOnce(delivery);
+    await expect(svc.updateStatus('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(prisma.order.update).not.toHaveBeenCalled();
+  });
+
+  it('permite READY→OUT_FOR_DELIVERY num DELIVERY com courierId atribuído', async () => {
+    const { svc, prisma, base } = make();
+    const delivery = { ...base, type: OrderType.DELIVERY, courierId: 'c1', status: OrderStatus.READY };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(delivery) // leitura-guarda
+      .mockResolvedValue({ ...delivery, status: OrderStatus.OUT_FOR_DELIVERY }); // getForTenant
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY);
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.OUT_FOR_DELIVERY }));
+  });
+
+  it('não bloqueia READY→OUT_FOR_DELIVERY num PICKUP (a guarda só se aplica a DELIVERY)', async () => {
+    const { svc, prisma, base } = make();
+    // PICKUP nunca deveria transitar para OUT_FOR_DELIVERY na prática, mas a guarda
+    // não deve ser o motivo do erro quando type !== DELIVERY — aqui isolamos só a guarda.
+    const pickup = { ...base, type: OrderType.PICKUP, courierId: null, status: OrderStatus.READY };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(pickup)
+      .mockResolvedValue({ ...pickup, status: OrderStatus.OUT_FOR_DELIVERY });
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY);
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.OUT_FOR_DELIVERY }));
+  });
+});
+
+describe('OrdersService.assignCourier', () => {
+  it('recusa atribuir estafeta a um pedido que não é DELIVERY', async () => {
+    const { svc, prisma, base } = make();
+    prisma.order.findFirst.mockResolvedValueOnce({ ...base, type: OrderType.PICKUP });
+    await expect(svc.assignCourier('t1', 'o1', 'c1')).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('recusa um courier de outra loja (não encontrado no tenant)', async () => {
+    const { svc, prisma, base } = make();
+    prisma.order.findFirst.mockResolvedValueOnce({ ...base, type: OrderType.DELIVERY });
+    prisma.courier.findFirst.mockResolvedValueOnce(null); // filtro tenantId+active exclui-o
+    await expect(svc.assignCourier('t1', 'o1', 'c-outra-loja')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('recusa um courier inativo', async () => {
+    const { svc, prisma, base } = make();
+    prisma.order.findFirst.mockResolvedValueOnce({ ...base, type: OrderType.DELIVERY });
+    prisma.courier.findFirst.mockResolvedValueOnce(null); // active: true no where exclui-o
+    await expect(svc.assignCourier('t1', 'o1', 'c-inativo')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('atribui um courier válido, escreve isolado por tenantId e reemite order.updated', async () => {
+    const { svc, prisma, gateway, base } = make();
+    const delivery = { ...base, type: OrderType.DELIVERY };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(delivery) // validação
+      .mockResolvedValue({ ...delivery, courierId: 'c1' }); // getForTenant
+    prisma.courier.findFirst.mockResolvedValueOnce({ id: 'c1' });
+    prisma.order.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    const res = await svc.assignCourier('t1', 'o1', 'c1');
+
+    expect(prisma.courier.findFirst).toHaveBeenCalledWith({
+      where: { id: 'c1', tenantId: 't1', active: true },
+      select: { id: true },
+    });
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', tenantId: 't1' },
+      data: { courierId: 'c1' },
+    });
+    expect(gateway.emitOrderUpdated).toHaveBeenCalledWith('t1', expect.objectContaining({ courierId: 'c1' }));
+    expect(res).toEqual(expect.objectContaining({ courierId: 'c1' }));
+  });
+
+  it('desatribui (courierId = null) sem validar courier nenhum', async () => {
+    const { svc, prisma, gateway, base } = make();
+    const delivery = { ...base, type: OrderType.DELIVERY, courierId: 'c1' };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(delivery)
+      .mockResolvedValue({ ...delivery, courierId: null });
+    prisma.order.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    const res = await svc.assignCourier('t1', 'o1', null);
+
+    expect(prisma.courier.findFirst).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', tenantId: 't1' },
+      data: { courierId: null },
+    });
+    expect(res).toEqual(expect.objectContaining({ courierId: null }));
+    expect(gateway.emitOrderUpdated).toHaveBeenCalled();
   });
 });
