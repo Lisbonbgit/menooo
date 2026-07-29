@@ -1,0 +1,242 @@
+import { NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { CouriersService } from './couriers.service';
+
+jest.mock('../../common/pair-code.util', () => ({
+  generatePairCode: jest.fn(),
+  PAIR_CODE_TTL_MS: 10 * 60 * 1000,
+}));
+jest.mock('argon2', () => ({ hash: jest.fn().mockResolvedValue('hashed-secret') }));
+
+import { generatePairCode } from '../../common/pair-code.util';
+import * as argon2 from 'argon2';
+
+function make() {
+  const prisma = {
+    courier: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+      aggregate: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    refreshToken: {
+      deleteMany: jest.fn(),
+    },
+  };
+  const svc = new CouriersService(prisma as any);
+  return { svc, prisma };
+}
+
+// P2002 real do Prisma exige um construtor com `code`/`clientVersion` — replicamos o mínimo aqui.
+function p2002() {
+  return new Prisma.PrismaClientKnownRequestError('unique constraint', {
+    code: 'P2002',
+    clientVersion: '6.0.0',
+  });
+}
+
+describe('CouriersService', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  describe('list', () => {
+    it('marca paired=true só quando há refreshTokens ativos, e pendingCode conforme pairId', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findMany.mockResolvedValue([
+        {
+          id: 'c1',
+          name: 'Zé',
+          phone: '912345678',
+          active: true,
+          sortOrder: 1,
+          pairedAt: null,
+          pairId: 'ABCD',
+          user: { refreshTokens: [{ id: 'rt1' }] },
+        },
+        {
+          id: 'c2',
+          name: 'Ana',
+          phone: null,
+          active: true,
+          sortOrder: 2,
+          pairedAt: null,
+          pairId: null,
+          user: null,
+        },
+      ]);
+      const rows = await svc.list('t1');
+      expect(prisma.courier.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { tenantId: 't1' } }),
+      );
+      expect(rows[0]).toEqual(
+        expect.objectContaining({ id: 'c1', paired: true, pendingCode: true }),
+      );
+      expect(rows[1]).toEqual(
+        expect.objectContaining({ id: 'c2', paired: false, pendingCode: false }),
+      );
+    });
+  });
+
+  describe('create', () => {
+    it('usa max(sortOrder)+1 e faz trim ao nome/telefone', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.aggregate.mockResolvedValue({ _max: { sortOrder: 4 } });
+      prisma.courier.create.mockResolvedValue({
+        id: 'c9',
+        name: 'Novo Estafeta',
+        phone: '910000000',
+        active: true,
+        sortOrder: 5,
+      });
+      const res = await svc.create('t1', { name: '  Novo Estafeta  ', phone: '  910000000  ' } as any);
+      expect(prisma.courier.create).toHaveBeenCalledWith({
+        data: { tenantId: 't1', name: 'Novo Estafeta', phone: '910000000', sortOrder: 5 },
+      });
+      expect(res).toEqual(
+        expect.objectContaining({ id: 'c9', paired: false, pendingCode: false, sortOrder: 5 }),
+      );
+    });
+
+    it('sortOrder=1 quando ainda não há estafetas (max null)', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.aggregate.mockResolvedValue({ _max: { sortOrder: null } });
+      prisma.courier.create.mockResolvedValue({ id: 'c1', name: 'A', phone: null, active: true, sortOrder: 1 });
+      await svc.create('t1', { name: 'A' } as any);
+      expect(prisma.courier.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ sortOrder: 1 }) }),
+      );
+    });
+  });
+
+  describe('update', () => {
+    it('atualiza só os campos definidos, isolado por tenantId', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.updateMany.mockResolvedValue({ count: 1 });
+      const res = await svc.update('t1', 'c1', { active: false } as any);
+      expect(prisma.courier.updateMany).toHaveBeenCalledWith({
+        where: { id: 'c1', tenantId: 't1' },
+        data: { active: false },
+      });
+      expect(res).toEqual({ ok: true });
+    });
+
+    it('lança NotFoundException quando count=0 (não pertence ao tenant ou não existe)', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.updateMany.mockResolvedValue({ count: 0 });
+      await expect(svc.update('t1', 'other-tenant-id', { active: false } as any)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('remove', () => {
+    it('revoga os refreshTokens do user emparelhado antes de apagar o estafeta', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue({ userId: 'u1' });
+      prisma.courier.deleteMany.mockResolvedValue({ count: 1 });
+      const res = await svc.remove('t1', 'c1');
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+      expect(prisma.courier.deleteMany).toHaveBeenCalledWith({ where: { id: 'c1', tenantId: 't1' } });
+      expect(res).toEqual({ ok: true });
+    });
+
+    it('não toca em refreshToken quando o estafeta nunca foi emparelhado (userId null)', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue({ userId: null });
+      prisma.courier.deleteMany.mockResolvedValue({ count: 1 });
+      await svc.remove('t1', 'c1');
+      expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('lança NotFoundException quando o estafeta não existe nesse tenant', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue(null);
+      await expect(svc.remove('t1', 'c1')).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.courier.deleteMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pairCode', () => {
+    it('gera id+secret, guarda o hash argon2 e devolve só o display', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
+      (generatePairCode as jest.Mock).mockReturnValue({
+        id: 'ABCD',
+        secret: 'EFGH1234',
+        display: 'ABCD-EFGH-1234',
+      });
+      prisma.courier.update.mockResolvedValue({});
+      const res = await svc.pairCode('t1', 'c1');
+      expect(argon2.hash).toHaveBeenCalledWith('EFGH1234');
+      expect(prisma.courier.update).toHaveBeenCalledWith({
+        where: { id: 'c1' },
+        data: expect.objectContaining({
+          pairId: 'ABCD',
+          pairHash: 'hashed-secret',
+          pairAttempts: 0,
+        }),
+      });
+      expect(res).toEqual({ display: 'ABCD-EFGH-1234' });
+      // nunca deve devolver o segredo em bruto
+      expect(res).not.toHaveProperty('secret');
+    });
+
+    it('em colisão P2002 do pairId, tenta novamente até 3x e depois desiste', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
+      (generatePairCode as jest.Mock).mockReturnValue({
+        id: 'ABCD',
+        secret: 'EFGH1234',
+        display: 'ABCD-EFGH-1234',
+      });
+      prisma.courier.update.mockRejectedValue(p2002());
+      await expect(svc.pairCode('t1', 'c1')).rejects.toThrow(
+        'Não foi possível gerar o código. Tenta de novo.',
+      );
+      expect(prisma.courier.update).toHaveBeenCalledTimes(3);
+    });
+
+    it('recupera de uma colisão isolada (2ª tentativa é bem-sucedida)', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue({ id: 'c1' });
+      (generatePairCode as jest.Mock)
+        .mockReturnValueOnce({ id: 'AAAA', secret: 'SEC00001', display: 'AAAA-SEC0-0001' })
+        .mockReturnValueOnce({ id: 'BBBB', secret: 'SEC00002', display: 'BBBB-SEC0-0002' });
+      prisma.courier.update.mockRejectedValueOnce(p2002()).mockResolvedValueOnce({});
+      const res = await svc.pairCode('t1', 'c1');
+      expect(prisma.courier.update).toHaveBeenCalledTimes(2);
+      expect(res).toEqual({ display: 'BBBB-SEC0-0002' });
+    });
+
+    it('lança NotFoundException quando o estafeta não existe nesse tenant', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue(null);
+      await expect(svc.pairCode('t1', 'c1')).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.courier.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('unpair', () => {
+    it('revoga os refreshTokens do user e limpa os campos pair*', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue({ userId: 'u1' });
+      prisma.courier.updateMany.mockResolvedValue({ count: 1 });
+      const res = await svc.unpair('t1', 'c1');
+      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+      expect(prisma.courier.updateMany).toHaveBeenCalledWith({
+        where: { id: 'c1', tenantId: 't1' },
+        data: { pairId: null, pairHash: null, pairExpiresAt: null, pairAttempts: 0 },
+      });
+      expect(res).toEqual({ ok: true });
+    });
+
+    it('lança NotFoundException quando o estafeta não existe nesse tenant', async () => {
+      const { svc, prisma } = make();
+      prisma.courier.findFirst.mockResolvedValue(null);
+      await expect(svc.unpair('t1', 'c1')).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.courier.updateMany).not.toHaveBeenCalled();
+    });
+  });
+});
