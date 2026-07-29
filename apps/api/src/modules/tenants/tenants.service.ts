@@ -3,7 +3,7 @@ import * as argon2 from 'argon2';
 import { UserRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersGateway } from '../orders/orders.gateway';
-import { generatePairCode, PAIR_CODE_TTL_MS } from '../../common/kitchen-pair.util';
+import { generatePairCode, PAIR_CODE_TTL_MS } from '../../common/pair-code.util';
 
 /** Luminância relativa (WCAG) de uma cor #rrggbb — 0 = preto, 1 = branco. */
 function relativeLuminance(hex: string): number {
