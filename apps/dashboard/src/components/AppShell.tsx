@@ -14,6 +14,7 @@ import {
   Settings,
   LogOut,
   Flame,
+  Bike,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/lib/auth-store';
@@ -25,6 +26,7 @@ const NAV = [
   { href: '/overview', label: 'Visão geral', icon: LayoutDashboard },
   { href: '/orders', label: 'Receção', icon: BellRing },
   { href: '/reservations', label: 'Reservas', icon: CalendarCheck },
+  { href: '/delivery', label: 'Delivery', icon: Bike },
   { href: '/menu', label: 'Menu', icon: BookOpen },
   { href: '/promotions', label: 'Promoções', icon: BadgePercent },
   { href: '/settings', label: 'Definições', icon: Settings },
