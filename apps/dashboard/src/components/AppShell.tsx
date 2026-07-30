@@ -14,6 +14,7 @@ import {
   Settings,
   LogOut,
   Flame,
+  Bike,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/lib/auth-store';
@@ -25,6 +26,7 @@ const NAV = [
   { href: '/overview', label: 'Visão geral', icon: LayoutDashboard },
   { href: '/orders', label: 'Receção', icon: BellRing },
   { href: '/reservations', label: 'Reservas', icon: CalendarCheck },
+  { href: '/delivery', label: 'Delivery', icon: Bike },
   { href: '/menu', label: 'Menu', icon: BookOpen },
   { href: '/promotions', label: 'Promoções', icon: BadgePercent },
   { href: '/settings', label: 'Definições', icon: Settings },
@@ -57,16 +59,18 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { token, logout, user, kitchenDevice } = useAuthStore();
+  const { token, logout, user, kitchenDevice, courierDevice } = useAuthStore();
   const kitchen = user?.role === 'KITCHEN';
+  const courier = user?.role === 'COURIER';
   const hydrated = useAuthHydrated();
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
     if (!hydrated) return; // espera o persist restaurar o token antes de decidir
     if (!token) {
-      // tablet de cozinha desemparelhado volta ao /pair, não ao login de email
-      router.replace(kitchenDevice ? '/pair' : '/login');
+      // tablet de cozinha / telemóvel de estafeta desemparelhado volta ao seu
+      // ecrã de emparelhamento, não ao login de email
+      router.replace(kitchenDevice ? '/pair' : courierDevice ? '/estafeta/entrar' : '/login');
       return;
     }
     // cozinha só tem a Receção — qualquer outra rota volta para lá
@@ -74,8 +78,13 @@ export function AppShell({
       router.replace('/orders');
       return;
     }
+    // estafeta só tem a app de entregas — qualquer outra rota (ex.: /orders) volta para lá
+    if (courier && !pathname.startsWith('/estafeta')) {
+      router.replace('/estafeta');
+      return;
+    }
     setReady(true);
-  }, [hydrated, token, kitchen, kitchenDevice, pathname, router]);
+  }, [hydrated, token, kitchen, courier, kitchenDevice, courierDevice, pathname, router]);
 
   // 1.º toque desbloqueia o AudioContext (senão o beep de nova encomenda não toca)
   useEffect(() => {
@@ -95,7 +104,9 @@ export function AppShell({
     const rt = useAuthStore.getState().refreshToken;
     if (rt) void api.post('/auth/logout', { refreshToken: rt }).catch(() => {});
     logout();
-    router.replace(kitchen || kitchenDevice ? '/pair' : '/login');
+    if (kitchen || kitchenDevice) router.replace('/pair');
+    else if (courier || courierDevice) router.replace('/estafeta/entrar');
+    else router.replace('/login');
   }
 
   if (!ready) return null;
@@ -107,8 +118,8 @@ export function AppShell({
     .join('')
     .toUpperCase();
 
-  // cozinha: só a Receção (o resto é do dono e daria 403)
-  const navItems = kitchen ? NAV.filter((i) => i.href === '/orders') : NAV;
+  // cozinha: só a Receção (o resto é do dono e daria 403); estafeta: sem nav (só "Sair")
+  const navItems = kitchen ? NAV.filter((i) => i.href === '/orders') : courier ? [] : NAV;
   const navLinks = navItems.map(({ href, label, icon: Icon }) => {
     const active = pathname === href;
     return (
@@ -149,7 +160,7 @@ export function AppShell({
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-espresso-light text-xs font-semibold text-cream">
               {initials}
             </span>
-            {kitchen ? (
+            {kitchen || courier ? (
               <span className="min-w-0 flex-1 truncate text-[13px] text-cream/70">
                 {tenant.data?.name ?? '—'}
               </span>
@@ -158,7 +169,7 @@ export function AppShell({
             )}
             <button
               onClick={signOut}
-              title={kitchen ? 'Desemparelhar' : 'Sair'}
+              title={kitchen || courier ? 'Desemparelhar' : 'Sair'}
               className="shrink-0 rounded-lg p-2 text-cream/50 transition-colors hover:bg-espresso-light hover:text-cream"
             >
               <LogOut size={16} />
@@ -174,7 +185,7 @@ export function AppShell({
             <Flame size={16} className="text-brand" />
             <span className="font-display text-base font-semibold text-cream">Menooo</span>
           </div>
-          {kitchen ? (
+          {kitchen || courier ? (
             <span className="min-w-0 flex-1 truncate text-[13px] text-cream/70">
               {tenant.data?.name ?? '—'}
             </span>
@@ -184,7 +195,7 @@ export function AppShell({
           <button
             onClick={signOut}
             className="shrink-0 rounded-lg p-1.5 text-cream/60"
-            title={kitchen ? 'Desemparelhar' : 'Sair'}
+            title={kitchen || courier ? 'Desemparelhar' : 'Sair'}
           >
             <LogOut size={16} />
           </button>
@@ -194,7 +205,7 @@ export function AppShell({
 
       {/* ---- conteúdo ---- */}
       <main className="min-w-0 flex-1 px-4 pb-12 pt-28 md:ml-60 md:px-8 md:pt-8">
-        {!kitchen && (
+        {!kitchen && !courier && (
           <>
             {tenant.data?.status === 'PENDING' && (
               <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] text-amber-900">

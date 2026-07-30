@@ -13,7 +13,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { isReservedSlug } from '../../common/reserved-slugs';
-import { normalizePairCode, splitPairCode } from '../../common/kitchen-pair.util';
+import { normalizePairCode, splitPairCode } from '../../common/pair-code.util';
 import { RegisterRestaurantDto } from './dto/register-restaurant.dto';
 import { LoginDto } from './dto/login.dto';
 
@@ -341,11 +341,14 @@ export class AuthService {
       data: { revokedAt: new Date() },
     });
 
-    // KITCHEN está PRESO à unidade emparelhada — ignora o tenantId do cliente.
+    // KITCHEN e COURIER estão PRESOS à unidade emparelhada — ignoram o
+    // tenantId do cliente.
     const activeTenantId =
       user.role === UserRole.KITCHEN
         ? (user.kitchenTenantId ?? null)
-        : await this.resolveTenantId(user, tenantId);
+        : user.role === UserRole.COURIER
+          ? (user.courierTenantId ?? null)
+          : await this.resolveTenantId(user, tenantId);
     const tokens = await this.issueTokens(user, activeTenantId);
     return { user: this.sanitizeUser(user), ...tokens };
   }
@@ -447,6 +450,64 @@ export class AuthService {
     };
   }
 
+  /** Emparelha um estafeta com um código de uso-único. Resposta NEUTRA em qualquer falha. */
+  async courierPair(rawCode: string) {
+    const invalid = () => new UnauthorizedException('Código inválido ou expirado.');
+    const parsed = splitPairCode(normalizePairCode(rawCode));
+    if (!parsed) throw invalid();
+
+    const courier = await this.prisma.courier.findUnique({ where: { pairId: parsed.id } });
+    if (!courier || !courier.pairHash || !courier.pairExpiresAt) throw invalid();
+    if (courier.pairExpiresAt.getTime() < Date.now()) throw invalid();
+    if (courier.pairAttempts >= MAX_ATTEMPTS) throw invalid();
+    if (!courier.active) throw invalid();
+
+    const ok = await argon2.verify(courier.pairHash, parsed.secret).catch(() => false);
+    if (!ok) {
+      await this.prisma.courier.update({ where: { id: courier.id }, data: { pairAttempts: { increment: 1 } } });
+      throw invalid();
+    }
+
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: courier.tenantId } });
+    if (!tenant) throw invalid();
+    const account = await this.prisma.account.findUnique({ where: { id: tenant.accountId }, select: { status: true } });
+    if (account?.status === 'BANNED') throw invalid();
+
+    // uso-único ATÓMICO
+    const consumed = await this.prisma.courier.updateMany({
+      where: { id: courier.id, pairId: parsed.id },
+      data: { pairId: null, pairHash: null, pairExpiresAt: null, pairAttempts: 0, pairedAt: new Date() },
+    });
+    if (consumed.count === 0) throw invalid();
+
+    // um User COURIER por estafeta — reutiliza o já ligado, senão cria e liga
+    let user = courier.userId
+      ? await this.prisma.user.findUnique({ where: { id: courier.userId } })
+      : null;
+    if (!user) {
+      user = await this.prisma.user.create({
+        data: {
+          accountId: tenant.accountId,
+          email: `courier-${courier.id}@menooo.local`,
+          passwordHash: await argon2.hash(randomBytes(32).toString('hex')),
+          name: courier.name,
+          role: UserRole.COURIER,
+          courierTenantId: tenant.id,
+          emailVerifiedAt: new Date(),
+        },
+      });
+      await this.prisma.courier.update({ where: { id: courier.id }, data: { userId: user.id } });
+    }
+
+    const tokens = await this.issueTokens(user, tenant.id);
+    return {
+      tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
+      courier: { id: courier.id, name: courier.name },
+      user: this.sanitizeUser(user),
+      ...tokens,
+    };
+  }
+
   /** Nenhuma emissão de sessão para contas banidas (login, verify-email, switch). */
   private async assertAccountNotBanned(accountId: string | null) {
     if (!accountId) return;
@@ -478,19 +539,27 @@ export class AuthService {
       email: user.email,
       role: user.role,
     };
-    // TTLs mais curtos para a cozinha: o tablet é partilhado e a revogação
-    // ("desemparelhar") só faz efeito quando o access token expira.
-    const isKitchen = user.role === UserRole.KITCHEN;
+    // TTLs mais curtos para a cozinha e o estafeta: o dispositivo é partilhado
+    // (ou pode ser perdido) e a revogação ("desemparelhar") só faz efeito
+    // quando o access token expira.
+    const deviceAccessTtl =
+      user.role === UserRole.COURIER
+        ? (process.env.COURIER_ACCESS_TTL ?? '5m')
+        : user.role === UserRole.KITCHEN
+          ? (process.env.KITCHEN_ACCESS_TTL ?? '5m')
+          : null;
+    const deviceRefreshTtl =
+      user.role === UserRole.COURIER
+        ? (process.env.COURIER_REFRESH_TTL ?? '5d')
+        : user.role === UserRole.KITCHEN
+          ? (process.env.KITCHEN_REFRESH_TTL ?? '5d')
+          : null;
     const accessToken = await this.jwt.signAsync(payload, {
       secret: process.env.JWT_ACCESS_SECRET ?? 'dev-access-secret',
-      expiresIn: isKitchen
-        ? (process.env.KITCHEN_ACCESS_TTL ?? '5m')
-        : (process.env.JWT_ACCESS_TTL ?? '15m'),
+      expiresIn: deviceAccessTtl ?? (process.env.JWT_ACCESS_TTL ?? '15m'),
     });
     const refreshTtlMs = parseDurationMs(
-      isKitchen
-        ? (process.env.KITCHEN_REFRESH_TTL ?? '5d')
-        : (process.env.JWT_REFRESH_TTL ?? '7d'),
+      deviceRefreshTtl ?? (process.env.JWT_REFRESH_TTL ?? '7d'),
     );
     const refreshToken = await this.createRefreshToken(user.id, refreshTtlMs);
     return { accessToken, refreshToken };

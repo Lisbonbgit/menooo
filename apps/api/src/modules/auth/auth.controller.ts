@@ -11,6 +11,7 @@ import { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto';
 import { SwitchTenantDto } from './dto/switch-tenant.dto';
 import { RefreshDto, LogoutDto } from './dto/refresh.dto';
 import { KitchenPairDto } from './dto/kitchen-pair.dto';
+import { CourierPairDto } from './dto/courier-pair.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../../common/types/authenticated-user';
@@ -84,6 +85,14 @@ export class AuthController {
   @Post('kitchen/pair')
   kitchenPair(@Body() dto: KitchenPairDto) {
     return this.auth.kitchenPair(dto.code);
+  }
+
+  /** Emparelha o telemóvel do estafeta com um código de uso-único (throttle dedicado). */
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('courier/pair')
+  courierPair(@Body() dto: CourierPairDto) {
+    return this.auth.courierPair(dto.code);
   }
 
   @Get('me')

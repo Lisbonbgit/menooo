@@ -36,10 +36,11 @@ export class TenantsController {
 
   @ApiBearerAuth()
   @UseGuards(RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF, UserRole.KITCHEN)
+  @Roles(UserRole.OWNER, UserRole.STAFF, UserRole.KITCHEN, UserRole.COURIER)
   @Get('tenants/me')
   getMine(@TenantId() tenantId: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.tenants.getMine(tenantId, user.role === UserRole.KITCHEN);
+    // KITCHEN e COURIER usam a mesma projeção mínima — sem subscrição/dados de conta
+    return this.tenants.getMine(tenantId, user.role === UserRole.KITCHEN || user.role === UserRole.COURIER);
   }
 
   /** Unidades da conta do dono (para o seletor de loja). */

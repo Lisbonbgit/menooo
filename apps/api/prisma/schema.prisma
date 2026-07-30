@@ -41,6 +41,7 @@ enum UserRole {
   OWNER // dono do restaurante
   STAFF // funcionário do restaurante
   KITCHEN // tablet de cozinha emparelhado a UMA unidade (só pedidos)
+  COURIER // estafeta emparelhado a UMA unidade (só os seus pedidos)
 }
 
 enum UserStatus {
@@ -192,6 +193,7 @@ model Tenant {
   reservationWindows  ReservationWindow[] // EXPAND: substituída pela ReservationService; o DROP fica para um ciclo posterior
   reservationServices ReservationService[]
   reservationBlocks   ReservationBlock[]
+  couriers            Courier[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -290,6 +292,10 @@ model User {
   // papel KITCHEN: unidade a que o tablet está preso (null para os outros papéis)
   kitchenTenantId String?
 
+  // papel COURIER: unidade a que o estafeta está preso
+  courierTenantId String?
+  courier         Courier?
+
   refreshTokens RefreshToken[]
 
   createdAt DateTime @default(now())
@@ -298,6 +304,7 @@ model User {
   @@unique([accountId, email]) // email único por conta
   @@index([email])
   @@index([kitchenTenantId])
+  @@index([courierTenantId])
 }
 
 model RefreshToken {
@@ -437,6 +444,10 @@ model Order {
   tableSessionId String?
   tableSession   TableSession? @relation(fields: [tableSessionId], references: [id])
 
+  // estafeta atribuído (nullable: nem todos os pedidos têm entrega própria)
+  courierId String?
+  courier   Courier? @relation(fields: [courierId], references: [id], onDelete: SetNull)
+
   // cliente (sem conta — checkout de convidado)
   customerName     String
   customerPhone    String
@@ -473,6 +484,30 @@ model Order {
   @@unique([tenantId, number])
   @@index([tenantId, status])
   @@index([tenantId, createdAt])
+  @@index([courierId])
+}
+
+// estafeta (papel COURIER) — emparelhado a UMA unidade, vê só os seus pedidos
+model Courier {
+  id            String    @id @default(cuid())
+  tenantId      String
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name          String
+  phone         String?
+  active        Boolean   @default(true)
+  sortOrder     Int       @default(0)
+  userId        String?   @unique
+  user          User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  pairId        String?   @unique
+  pairHash      String?
+  pairExpiresAt DateTime?
+  pairAttempts  Int       @default(0)
+  pairedAt      DateTime?
+  orders        Order[]
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([tenantId])
 }
 
 model OrderItem {

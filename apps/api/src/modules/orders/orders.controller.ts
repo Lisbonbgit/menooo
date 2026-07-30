@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { OrdersService } from './orders.service';
 import { UpdateStatusDto } from './dto/update-status.dto';
+import { AssignCourierDto } from './dto/assign-courier.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { TenantId } from '../../common/decorators/tenant-id.decorator';
@@ -43,5 +44,10 @@ export class OrdersController {
     @Body() dto: UpdateStatusDto,
   ) {
     return this.orders.updateStatus(tenantId, id, dto.status);
+  }
+
+  @Patch(':id/courier')
+  assignCourier(@TenantId() tenantId: string, @Param('id') id: string, @Body() dto: AssignCourierDto) {
+    return this.orders.assignCourier(tenantId, id, dto.courierId ?? null);
   }
 }

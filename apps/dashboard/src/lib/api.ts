@@ -81,8 +81,9 @@ api.interceptors.response.use(
 
     if (status === 401 && typeof window !== 'undefined') {
       const store = useAuthStore.getState();
-      // tablet de cozinha sem sessão volta ao emparelhamento, não ao login de email
-      const dest = store.kitchenDevice ? '/pair' : '/login';
+      // tablet de cozinha / telemóvel de estafeta sem sessão volta ao seu
+      // emparelhamento, não ao login de email
+      const dest = store.kitchenDevice ? '/pair' : store.courierDevice ? '/estafeta/entrar' : '/login';
       store.logout();
       if (window.location.pathname !== dest) {
         window.location.href = dest;

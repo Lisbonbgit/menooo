@@ -105,3 +105,12 @@ export function useUpdateOrderStatus() {
       (await api.patch<Order>(`/orders/${id}/status`, { status })).data,
   });
 }
+
+/** Atribui/desatribui o estafeta de um pedido DELIVERY (Fase 1, Task 8). courierId
+ * é sempre explícito (id ou null) — nunca undefined, senão o PATCH ignora o campo. */
+export function useAssignCourier() {
+  return useMutation({
+    mutationFn: async ({ id, courierId }: { id: string; courierId: string | null }) =>
+      (await api.patch<Order>(`/orders/${id}/courier`, { courierId })).data,
+  });
+}
