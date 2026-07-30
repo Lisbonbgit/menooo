@@ -201,7 +201,12 @@ export class OrdersService {
       order.type === OrderType.DELIVERY &&
       !order.courierId
     ) {
-      throw new BadRequestException('Atribui um estafeta antes de enviar para entrega.');
+      // a guarda só se aplica a lojas que USAM estafetas — sem isto, lojas de entrega
+      // que nunca criaram um estafeta ficariam impedidas de marcar "a caminho".
+      const activeCouriers = await this.prisma.courier.count({ where: { tenantId, active: true } });
+      if (activeCouriers > 0) {
+        throw new BadRequestException('Atribui um estafeta antes de enviar para entrega.');
+      }
     }
 
     await this.prisma.order.update({ where: { id }, data: { status } });

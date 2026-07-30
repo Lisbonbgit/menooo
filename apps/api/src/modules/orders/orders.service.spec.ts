@@ -25,6 +25,7 @@ function make() {
     },
     courier: {
       findFirst: jest.fn(),
+      count: jest.fn().mockResolvedValue(0),
     },
     tenant: {
       findUnique: jest.fn().mockResolvedValue({
@@ -149,14 +150,31 @@ describe('OrdersService.updateStatus — guarda "exige estafeta"', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it('recusa READY→OUT_FOR_DELIVERY num DELIVERY sem courierId', async () => {
+  it('recusa READY→OUT_FOR_DELIVERY num DELIVERY sem courierId, quando a loja tem estafetas ativos', async () => {
     const { svc, prisma, base } = make();
     const delivery = { ...base, type: OrderType.DELIVERY, courierId: null, status: OrderStatus.READY };
     prisma.order.findFirst.mockResolvedValueOnce(delivery);
+    prisma.courier.count.mockResolvedValueOnce(1); // a loja usa estafetas
     await expect(svc.updateStatus('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY)).rejects.toBeInstanceOf(
       BadRequestException,
     );
     expect(prisma.order.update).not.toHaveBeenCalled();
+  });
+
+  it('permite READY→OUT_FOR_DELIVERY num DELIVERY sem courierId, quando a loja NÃO tem estafetas ativos', async () => {
+    const { svc, prisma, base } = make();
+    const delivery = { ...base, type: OrderType.DELIVERY, courierId: null, status: OrderStatus.READY };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(delivery) // leitura-guarda
+      .mockResolvedValue({ ...delivery, status: OrderStatus.OUT_FOR_DELIVERY }); // getForTenant
+    prisma.courier.count.mockResolvedValueOnce(0); // loja sem estafetas cadastrados/ativos
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY);
+    expect(prisma.courier.count).toHaveBeenCalledWith({ where: { tenantId: 't1', active: true } });
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.OUT_FOR_DELIVERY },
+    });
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.OUT_FOR_DELIVERY }));
   });
 
   it('permite READY→OUT_FOR_DELIVERY num DELIVERY com courierId atribuído', async () => {
