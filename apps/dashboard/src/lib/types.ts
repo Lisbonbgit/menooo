@@ -90,4 +90,7 @@ export interface Order {
   items: OrderItem[];
   /** Só em pedidos DINE_IN (mesa de sala) — nome da mesa. */
   dineTable?: { name: string } | null;
+  /** Estafeta atribuído (Fase 1, Task 8) — só relevante em pedidos DELIVERY. */
+  courierId?: string | null;
+  courier?: { id: string; name: string } | null;
 }

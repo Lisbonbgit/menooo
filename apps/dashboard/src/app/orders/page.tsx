@@ -23,7 +23,8 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { useLiveOrders, useUpdateOrderStatus } from '@/lib/orders-hooks';
+import { useLiveOrders, useUpdateOrderStatus, useAssignCourier } from '@/lib/orders-hooks';
+import { useCouriers, type Courier } from '@/lib/couriers-hooks';
 import { usePrintStore } from '@/lib/print-store';
 import { printOrder, type PrintVia } from '@/lib/print';
 import { AppShell } from '@/components/AppShell';
@@ -101,7 +102,14 @@ function orderTypeLabel(order: Order) {
 
 function nextActions(
   order: Order,
-): { label: string; status: OrderStatus; icon: React.ReactNode; danger?: boolean }[] {
+): {
+  label: string;
+  status: OrderStatus;
+  icon: React.ReactNode;
+  danger?: boolean;
+  disabled?: boolean;
+  hint?: string;
+}[] {
   switch (order.status) {
     case 'PENDING':
       return [
@@ -114,7 +122,16 @@ function nextActions(
       return [{ label: 'Pronto', status: 'READY', icon: <PackageCheck size={15} /> }];
     case 'READY':
       return order.type === 'DELIVERY'
-        ? [{ label: 'Enviar', status: 'OUT_FOR_DELIVERY', icon: <Send size={15} /> }]
+        ? [
+            {
+              label: 'Enviar',
+              status: 'OUT_FOR_DELIVERY',
+              icon: <Send size={15} />,
+              // a guarda "exige estafeta" é do backend (Task 4) — aqui só refletimos
+              disabled: !order.courier,
+              hint: !order.courier ? 'Atribui um estafeta primeiro' : undefined,
+            },
+          ]
         : [{ label: 'Concluir', status: 'COMPLETED', icon: <Check size={15} /> }];
     case 'OUT_FOR_DELIVERY':
       return [{ label: 'Concluir', status: 'COMPLETED', icon: <Check size={15} /> }];
@@ -178,6 +195,9 @@ export default function OrdersPage() {
 
   const { orders, setOrders, connected } = useLiveOrders(onNewOrder);
   const updateStatus = useUpdateOrderStatus();
+  const assignCourierMutation = useAssignCourier();
+  const couriers = useCouriers();
+  const activeCouriers = couriers.data?.filter((c) => c.active) ?? [];
 
   async function advance(order: Order, status: OrderStatus) {
     try {
@@ -185,6 +205,15 @@ export default function OrdersPage() {
       setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
     } catch (e: any) {
       toast.error(e?.response?.data?.message ?? 'Erro ao atualizar estado');
+    }
+  }
+
+  async function assignCourier(order: Order, courierId: string | null) {
+    try {
+      const updated = await assignCourierMutation.mutateAsync({ id: order.id, courierId });
+      setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message ?? 'Erro ao atribuir estafeta');
     }
   }
 
@@ -278,7 +307,15 @@ export default function OrdersPage() {
                   </div>
                 )}
                 {list.map((o) => (
-                  <OrderCard key={o.id} order={o} pending={pendingPrints.includes(o.id)} onAdvance={advance} onPrint={print} />
+                  <OrderCard
+                    key={o.id}
+                    order={o}
+                    pending={pendingPrints.includes(o.id)}
+                    onAdvance={advance}
+                    onPrint={print}
+                    couriers={activeCouriers}
+                    onAssignCourier={assignCourier}
+                  />
                 ))}
               </div>
             </section>
@@ -362,11 +399,15 @@ function OrderCard({
   pending,
   onAdvance,
   onPrint,
+  couriers,
+  onAssignCourier,
 }: {
   order: Order;
   pending: boolean;
   onAdvance: (o: Order, s: OrderStatus) => void;
   onPrint: (o: Order) => void;
+  couriers: Courier[];
+  onAssignCourier: (o: Order, courierId: string | null) => void;
 }) {
   const isNew = order.status === 'PENDING';
   return (
@@ -403,6 +444,10 @@ function OrderCard({
 
       <OrderDetails order={order} />
 
+      {order.type === 'DELIVERY' && order.status === 'READY' && (
+        <CourierAssign order={order} couriers={couriers} onAssign={onAssignCourier} />
+      )}
+
       <div className="flex items-center justify-between gap-2">
         <span className="font-display text-[15px] font-semibold">
           {Number(order.total).toFixed(2)} €
@@ -417,12 +462,15 @@ function OrderCard({
             <button
               key={a.status}
               onClick={() => onAdvance(order, a.status)}
-              title={a.danger ? 'Recusar' : a.label}
+              disabled={a.disabled}
+              title={a.disabled ? a.hint : a.danger ? 'Recusar' : a.label}
               className={clsx(
                 'flex items-center gap-1.5 rounded-xl px-3 py-2 text-[12.5px] font-semibold text-white transition-transform active:scale-95',
-                a.danger
-                  ? 'bg-stone-300 text-stone-600 hover:bg-red-600 hover:text-white'
-                  : 'bg-brand shadow-card hover:bg-brand-dark',
+                a.disabled
+                  ? 'cursor-not-allowed bg-stone-300 text-stone-500'
+                  : a.danger
+                    ? 'bg-stone-300 text-stone-600 hover:bg-red-600 hover:text-white'
+                    : 'bg-brand shadow-card hover:bg-brand-dark',
               )}
             >
               {a.icon}
@@ -432,6 +480,44 @@ function OrderCard({
         </div>
       </div>
     </article>
+  );
+}
+
+// Seletor de estafeta + "Atribuir" — só em pedidos DELIVERY prontos (READY). A guarda
+// "exige estafeta antes de OUT_FOR_DELIVERY" vive no backend (Task 4); isto só atribui.
+function CourierAssign({
+  order,
+  couriers,
+  onAssign,
+}: {
+  order: Order;
+  couriers: Courier[];
+  onAssign: (o: Order, courierId: string | null) => void;
+}) {
+  const [selected, setSelected] = useState(order.courierId ?? '');
+
+  return (
+    <div className="mb-3 flex items-center gap-1.5">
+      <select
+        value={selected}
+        onChange={(e) => setSelected(e.target.value)}
+        className="min-w-0 flex-1 rounded-lg border border-line bg-cream px-2 py-1.5 text-[12px] text-ink"
+      >
+        <option value="">Estafeta…</option>
+        {couriers.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+      </select>
+      <button
+        onClick={() => onAssign(order, selected || null)}
+        disabled={!selected || selected === order.courierId}
+        className="flex items-center gap-1 rounded-lg bg-brand px-2.5 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Bike size={13} /> Atribuir
+      </button>
+    </div>
   );
 }
 
@@ -454,6 +540,11 @@ function OrderDetails({ order }: { order: Order }) {
               {[order.deliveryZipCode, order.deliveryCity].filter(Boolean).join(' ')}
             </>
           )}
+        </p>
+      )}
+      {order.type === 'DELIVERY' && (
+        <p className="mt-0.5 text-[11.5px] text-ink-mute">
+          Estafeta: {order.courier?.name ?? '— por atribuir'}
         </p>
       )}
       {order.scheduledFor && (
