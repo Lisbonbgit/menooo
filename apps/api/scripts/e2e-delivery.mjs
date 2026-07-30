@@ -185,7 +185,12 @@ async function main() {
     // tenancy: dono de B não vê nem edita o courier de A
     console.log('— tenancy: dono de B não vê/edita o courier de A');
     const listCouriersB = await req('GET', '/couriers', { token: tokenB });
-    check('B não vê o courier de A na lista', !listCouriersB.json?.some((c) => c.id === courierAId), JSON.stringify(listCouriersB.json));
+    check('GET /couriers (B) 200', listCouriersB.status === 200, `got ${listCouriersB.status}`);
+    check(
+      'B não vê o courier de A na lista',
+      Array.isArray(listCouriersB.json) && !listCouriersB.json.some((c) => c.id === courierAId),
+      JSON.stringify(listCouriersB.json),
+    );
     const patchFromB = await req('PATCH', `/couriers/${courierAId}`, { token: tokenB, body: { active: false } });
     check('*** TENANCY *** B PATCH courier de A → 404', patchFromB.status === 404, `got ${patchFromB.status}`);
 
@@ -219,12 +224,22 @@ async function main() {
     check('2º pair-code 201', genA2.status === 201, `got ${genA2.status}`);
     const code2 = genA2.json.display;
     const wrong = code2.slice(0, -4) + (code2.endsWith('AAAA') ? 'BBBB' : 'AAAA');
+    let lastWrong;
     for (let i = 0; i < 5; i++) {
-      const r = await req('POST', '/auth/courier/pair', { body: { code: wrong } });
-      check(`tentativa errada ${i + 1} → 401`, r.status === 401, `got ${r.status}`);
+      lastWrong = await req('POST', '/auth/courier/pair', { body: { code: wrong } });
+      check(`tentativa errada ${i + 1} → 401`, lastWrong.status === 401, `got ${lastWrong.status}`);
     }
     const lockedTry = await req('POST', '/auth/courier/pair', { body: { code: code2 } });
     check('código certo mas bloqueado → 401', lockedTry.status === 401, `got ${lockedTry.status}`);
+    // neutro: reuso, código errado e código bloqueado têm de dar a MESMA mensagem
+    // (senão um atacante distingue "existe mas bloqueado" de "não existe")
+    check(
+      'erro neutro: reuso/errado/bloqueado → mesma mensagem',
+      typeof reuse.json?.message === 'string' &&
+        reuse.json.message === lastWrong.json?.message &&
+        reuse.json.message === lockedTry.json?.message,
+      `reuse="${reuse.json?.message}" wrong="${lastWrong.json?.message}" locked="${lockedTry.json?.message}"`,
+    );
 
     console.log('— novo código depois do lockout → emparelha na mesma (courier reutilizado)');
     const genA3 = await req('POST', `/couriers/${courierAId}/pair-code`, { token: tokenA });
