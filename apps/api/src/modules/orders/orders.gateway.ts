@@ -5,6 +5,7 @@ import {
 } from '@nestjs/websockets';
 import { JwtService } from '@nestjs/jwt';
 import { Server, Socket } from 'socket.io';
+import { UserRole } from '@prisma/client';
 
 function corsOrigins() {
   return (process.env.CORS_ORIGINS ?? 'http://localhost:3002')
@@ -33,6 +34,12 @@ export class OrdersGateway implements OnGatewayConnection {
         secret: process.env.JWT_ACCESS_SECRET ?? 'dev-access-secret',
       });
       if (!payload?.tenantId) {
+        client.disconnect();
+        return;
+      }
+      // o estafeta não tem canal em tempo real na Fase 1 (a app faz polling);
+      // a sala do tenant transporta encomendas/reservas de TODOS os clientes.
+      if (payload.role === UserRole.COURIER) {
         client.disconnect();
         return;
       }
