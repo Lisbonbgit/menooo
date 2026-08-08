@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { MailCheck, ArrowRight } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/lib/auth-store';
+import { trackSignup } from '@/lib/analytics';
 
 function VerifyInner() {
   const router = useRouter();
@@ -25,6 +26,7 @@ function VerifyInner() {
     try {
       const { data } = await api.post('/auth/verify-email', { email, code });
       setAuth(data.accessToken, data.refreshToken, data.user);
+      trackSignup(); // conversão: registo concluído
       toast.success('Email confirmado — bem-vindo ao Menooo');
       router.replace('/overview');
     } catch (err: any) {

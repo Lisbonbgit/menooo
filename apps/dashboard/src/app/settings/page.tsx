@@ -20,6 +20,7 @@ import {
   Tablet,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { trackPurchase } from '@/lib/analytics';
 import { AppShell } from '@/components/AppShell';
 import { ImageUploader } from '@/components/ImageUploader';
 import { PrinterConfig } from '@/components/PrinterConfig';
@@ -57,6 +58,17 @@ export default function SettingsPage() {
   const hours = useHours();
   const updateTenant = useUpdateTenant();
   const setHours = useSetHours();
+
+  // Volta do checkout Stripe: `?billing=success` → conversão de pagamento (uma vez).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const p = new URLSearchParams(window.location.search);
+    if (p.get('billing') === 'success') {
+      trackPurchase();
+      toast.success('Subscrição ativada. Obrigado!');
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
 
   const [form, setForm] = useState({
     name: '',

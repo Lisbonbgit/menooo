@@ -37,6 +37,12 @@ services:
         # storefront durante o build. Mudá-la exige `up -d --build`, não um restart.
         # Ordem no rollout: sitekey no storefront PRIMEIRO, secret na API só depois.
         NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}
+        # Medição / Google Ads — BUILD args (inlinados no bundle). Vazios = nada carrega,
+        # sem banner de cookies. Ativar exige `up -d --build`, não um restart.
+        NEXT_PUBLIC_GA4_ID: ${NEXT_PUBLIC_GA4_ID:-}
+        NEXT_PUBLIC_GOOGLE_ADS_ID: ${NEXT_PUBLIC_GOOGLE_ADS_ID:-}
+        NEXT_PUBLIC_GADS_SIGNUP_LABEL: ${NEXT_PUBLIC_GADS_SIGNUP_LABEL:-}
+        NEXT_PUBLIC_GADS_PURCHASE_LABEL: ${NEXT_PUBLIC_GADS_PURCHASE_LABEL:-}
     container_name: comanda-api
     restart: unless-stopped
     depends_on:
