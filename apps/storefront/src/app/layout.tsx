@@ -2,6 +2,8 @@ import type { Metadata } from 'next';
 import { Fraunces, Schibsted_Grotesk } from 'next/font/google';
 import './globals.css';
 import { Providers } from './providers';
+import { Analytics } from '@/components/Analytics';
+import { CookieConsent } from '@/components/CookieConsent';
 
 const display = Fraunces({
   subsets: ['latin'],
@@ -44,7 +46,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="pt" className={`${display.variable} ${sans.variable}`}>
       <body>
+        <Analytics />
         <Providers>{children}</Providers>
+        <CookieConsent />
       </body>
     </html>
   );
