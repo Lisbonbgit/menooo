@@ -45,7 +45,14 @@ function make() {
     sendOrderCompleted: jest.fn().mockResolvedValue(undefined),
     sendOrderCancelled: jest.fn().mockResolvedValue(undefined),
   };
-  const svc = new OrdersService(prisma as any, gateway as any, promotions as any, mail as any);
+  const payments = { createOrderCheckout: jest.fn(), refundOrder: jest.fn() };
+  const svc = new OrdersService(
+    prisma as any,
+    gateway as any,
+    promotions as any,
+    mail as any,
+    payments as any,
+  );
   return { svc, prisma, gateway, mail, base };
 }
 

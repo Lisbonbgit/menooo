@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { OrderStatus, OrderType, PaymentMethod, Prisma } from '@prisma/client';
+import { OrderStatus, OrderType, PaymentMethod, PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreatePublicOrderDto } from './dto/create-order.dto';
 import { OrdersGateway } from './orders.gateway';
@@ -9,6 +9,7 @@ import { PromotionsService } from '../promotions/promotions.service';
 import { MailService, OrderMailInfo } from '../mail/mail.service';
 import { toCents, fromCents } from './money.util';
 import { buildOrderItems } from './order-items.util';
+import { PaymentsService } from '../payments/payments.service';
 
 // métodos de pagamento permitidos na Fase 2 (sem pagamento online)
 const OFFLINE_METHODS: PaymentMethod[] = [PaymentMethod.CASH, PaymentMethod.CARD_ON_DELIVERY];
@@ -34,6 +35,7 @@ export class OrdersService {
     private readonly gateway: OrdersGateway,
     private readonly promotions: PromotionsService,
     private readonly mail: MailService,
+    private readonly payments: PaymentsService,
   ) {}
 
   // ==========================================================================
@@ -70,7 +72,13 @@ export class OrdersService {
     if (dto.type === OrderType.DELIVERY && !dto.deliveryAddress) {
       throw new BadRequestException('Indica a morada de entrega.');
     }
-    if (!OFFLINE_METHODS.includes(dto.paymentMethod)) {
+    // pagamento online: só se esta loja tiver mesmo o Stripe ligado e a cobrar
+    const isOnline = dto.paymentMethod === PaymentMethod.CARD_ONLINE;
+    if (isOnline) {
+      if (!tenant.stripeConnectAccountId || !tenant.stripeChargesEnabled) {
+        throw new BadRequestException('Pagamento online indisponível nesta loja.');
+      }
+    } else if (!OFFLINE_METHODS.includes(dto.paymentMethod)) {
       throw new BadRequestException('Método de pagamento indisponível.');
     }
 
@@ -174,6 +182,13 @@ export class OrdersService {
         include: { items: { include: { modifiers: true } } },
       });
     });
+
+    // Pagamento online: o pedido nasce PENDING (default do schema) e NÃO vai para a
+    // cozinha — só o webhook do Stripe, ao marcá-lo PAID, é que o emite.
+    if (isOnline) {
+      const { url } = await this.payments.createOrderCheckout(order, tenant);
+      return { ...order, checkoutUrl: url };
+    }
 
     // notificar o painel do restaurante em tempo real
     this.gateway.emitNewOrder(tenant.id, order);
@@ -353,7 +368,17 @@ export class OrdersService {
 
   listForTenant(tenantId: string) {
     return this.prisma.order.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        // Um pedido online por pagar (ou com o pagamento falhado) ainda não é um pedido:
+        // suprimir só o `emitNewOrder` tapava o websocket, mas qualquer recarregamento do
+        // painel/tablet trá-lo-ia de volta como se fosse normal — e seria aceite e feito
+        // sem nunca ter sido pago. Aparece quando o webhook o marcar PAID.
+        NOT: {
+          paymentMethod: PaymentMethod.CARD_ONLINE,
+          paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.FAILED] },
+        },
+      },
       orderBy: { createdAt: 'desc' },
       include: {
         items: { include: { modifiers: true } },
