@@ -169,6 +169,13 @@ model Tenant {
   kitchenPairAttempts  Int       @default(0)
   kitchenPairedAt      DateTime? // último emparelhamento bem-sucedido
 
+  // Stripe Connect (pagamento online dos clientes finais) — NÃO confundir com a
+  // subscrição do Account (Account.stripeCustomerId/stripeSubscriptionId).
+  stripeConnectAccountId String?   @unique
+  stripeChargesEnabled   Boolean   @default(false)
+  stripePayoutsEnabled   Boolean   @default(false)
+  stripeConnectedAt      DateTime?
+
   // reservas de mesas
   reservationsEnabled       Boolean @default(false)
   reservationDurationMin    Int     @default(120)
@@ -472,9 +479,10 @@ model Order {
   vatTotal    Decimal @default(0) @db.Decimal(10, 2) // IVA incluído no total
 
   // pagamento
-  paymentMethod PaymentMethod @default(CASH)
-  paymentStatus PaymentStatus @default(PENDING)
-  changeFor     Decimal?      @db.Decimal(10, 2) // dinheiro: troco para este valor
+  paymentMethod         PaymentMethod @default(CASH)
+  paymentStatus         PaymentStatus @default(PENDING)
+  changeFor             Decimal?      @db.Decimal(10, 2) // dinheiro: troco para este valor
+  stripePaymentIntentId String? // Stripe Connect (Fase 1) — para reembolso
 
   items OrderItem[]
 
