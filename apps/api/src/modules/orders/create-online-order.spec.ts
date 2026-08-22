@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { OrderType, PaymentMethod, PaymentStatus } from '@prisma/client';
+import { OrderStatus, OrderType, PaymentMethod, PaymentStatus } from '@prisma/client';
 import { OrdersService } from './orders.service';
 import { CreatePublicOrderDto } from './dto/create-order.dto';
 
@@ -48,7 +48,7 @@ function make(tenantOverrides: Partial<typeof OPEN_TENANT> = {}) {
         { id: 'p1', name: 'Margherita', price: 10, vatRate: 23, modifierGroupLinks: [] },
       ]),
     },
-    order: { findMany: jest.fn() },
+    order: { findMany: jest.fn(), count: jest.fn() },
     $transaction: jest.fn((fn: any) => fn(tx)),
   };
   const gateway = { emitNewOrder: jest.fn(), emitOrderUpdated: jest.fn() };
@@ -131,14 +131,15 @@ describe('OrdersService.createPublicOrder — CARD_ONLINE', () => {
 });
 
 /**
- * Aplica um `where` do Prisma (só o subconjunto que esta listagem usa: igualdade,
- * `{ in: [...] }` e `NOT`, que nega a conjunção do que tem dentro) a linhas em
- * memória — assim o teste prova o FILTRO e não a forma literal do objeto.
+ * Aplica um `where` do Prisma (só o subconjunto que estas queries usam: igualdade,
+ * `{ in: [...] }`, `{ gte }` e `NOT`, que nega a conjunção do que tem dentro) a linhas
+ * em memória — assim o teste prova o FILTRO e não a forma literal do objeto.
  */
 function matches(where: any, row: any): boolean {
   return Object.entries(where).every(([key, cond]: [string, any]) => {
     if (key === 'NOT') return !matches(cond, row);
     if (cond && typeof cond === 'object' && Array.isArray(cond.in)) return cond.in.includes(row[key]);
+    if (cond && typeof cond === 'object' && cond.gte !== undefined) return row[key] >= cond.gte;
     return row[key] === cond;
   });
 }
@@ -164,5 +165,67 @@ describe('OrdersService.listForTenant — pedidos online por pagar não são ped
       'online-reembolsado',
       'dinheiro',
     ]);
+  });
+});
+
+describe('OrdersService.summaryForTenant — pedidos online por pagar não contam', () => {
+  // O painel não pode contradizer-se: a mesma encomenda que a listagem esconde não
+  // pode aparecer na "Receita hoje" nem nos "pedidos em curso na cozinha". Um
+  // checkout abandonado não é receita nem trabalho.
+  const meioDia = new Date();
+  meioDia.setHours(12, 0, 0, 0);
+  const row = (over: Record<string, unknown>) => ({
+    tenantId: 't1',
+    createdAt: meioDia,
+    status: OrderStatus.PENDING,
+    paymentMethod: PaymentMethod.CASH,
+    paymentStatus: PaymentStatus.PENDING,
+    total: 0,
+    ...over,
+  });
+  const rows = [
+    row({ id: 'online-pendente', paymentMethod: PaymentMethod.CARD_ONLINE, total: 25 }),
+    row({
+      id: 'online-falhado',
+      paymentMethod: PaymentMethod.CARD_ONLINE,
+      paymentStatus: PaymentStatus.FAILED,
+      total: 40,
+    }),
+    row({
+      id: 'online-pago',
+      paymentMethod: PaymentMethod.CARD_ONLINE,
+      paymentStatus: PaymentStatus.PAID,
+      status: OrderStatus.PREPARING,
+      total: 10,
+    }),
+    row({ id: 'dinheiro', total: 5 }),
+    row({ id: 'dinheiro-recusado', status: OrderStatus.REJECTED, total: 100 }),
+    row({ id: 'de-outra-loja', tenantId: 't2', total: 999 }),
+  ];
+
+  const wire = (prisma: any) => {
+    prisma.order.findMany.mockImplementation(({ where }: any) =>
+      Promise.resolve(rows.filter((r) => matches(where, r))),
+    );
+    prisma.order.count.mockImplementation(({ where }: any) =>
+      Promise.resolve(rows.filter((r) => matches(where, r)).length),
+    );
+  };
+
+  it('a receita de hoje ignora os CARD_ONLINE por pagar/falhados', async () => {
+    const { svc, prisma } = make();
+    wire(prisma);
+    const s = await svc.summaryForTenant('t1');
+    expect(s.todayRevenue).toBe(15); // 10 (online pago) + 5 (dinheiro); nunca 25/40/100/999
+    expect(s.todayCount).toBe(2);
+    expect(s.avgTicket7d).toBe(7.5);
+    expect(s.series[s.series.length - 1]).toMatchObject({ count: 2, revenue: 15 });
+  });
+
+  it('os "pedidos em curso na cozinha" batem certo com a lista visível', async () => {
+    const { svc, prisma } = make();
+    wire(prisma);
+    const s = await svc.summaryForTenant('t1');
+    expect(s.activeCount).toBe(2); // online-pago + dinheiro
   });
 });

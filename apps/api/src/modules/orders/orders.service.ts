@@ -14,6 +14,19 @@ import { PaymentsService } from '../payments/payments.service';
 // métodos de pagamento permitidos na Fase 2 (sem pagamento online)
 const OFFLINE_METHODS: PaymentMethod[] = [PaymentMethod.CASH, PaymentMethod.CARD_ON_DELIVERY];
 
+/**
+ * Um pedido online por pagar (ou com o pagamento falhado) ainda não é um pedido:
+ * suprimir só o `emitNewOrder` tapava o websocket, mas qualquer recarregamento do
+ * painel/tablet trá-lo-ia de volta como se fosse normal — e seria aceite e feito
+ * sem nunca ter sido pago. Vale para tudo o que o painel mostra (lista e resumo):
+ * um checkout abandonado não é receita nem trabalho na cozinha. Passa a contar
+ * quando o webhook o marcar PAID.
+ */
+const UNPAID_ONLINE = {
+  paymentMethod: PaymentMethod.CARD_ONLINE,
+  paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.FAILED] },
+};
+
 // transições de estado permitidas (máquina de estados da encomenda)
 const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   PENDING: [OrderStatus.ACCEPTED, OrderStatus.REJECTED],
@@ -324,10 +337,11 @@ export class OrdersService {
 
     const [recent, activeCount] = await Promise.all([
       this.prisma.order.findMany({
-        where: { tenantId, createdAt: { gte: sevenDaysAgo } },
+        // mesmo corte da listagem: o resumo não pode contradizer a lista visível
+        where: { tenantId, createdAt: { gte: sevenDaysAgo }, NOT: UNPAID_ONLINE },
         select: { createdAt: true, total: true, status: true },
       }),
-      this.prisma.order.count({ where: { tenantId, status: { in: ACTIVE } } }),
+      this.prisma.order.count({ where: { tenantId, status: { in: ACTIVE }, NOT: UNPAID_ONLINE } }),
     ]);
 
     // encomendas recusadas/canceladas não contam para receita
@@ -368,17 +382,7 @@ export class OrdersService {
 
   listForTenant(tenantId: string) {
     return this.prisma.order.findMany({
-      where: {
-        tenantId,
-        // Um pedido online por pagar (ou com o pagamento falhado) ainda não é um pedido:
-        // suprimir só o `emitNewOrder` tapava o websocket, mas qualquer recarregamento do
-        // painel/tablet trá-lo-ia de volta como se fosse normal — e seria aceite e feito
-        // sem nunca ter sido pago. Aparece quando o webhook o marcar PAID.
-        NOT: {
-          paymentMethod: PaymentMethod.CARD_ONLINE,
-          paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.FAILED] },
-        },
-      },
+      where: { tenantId, NOT: UNPAID_ONLINE },
       orderBy: { createdAt: 'desc' },
       include: {
         items: { include: { modifiers: true } },
