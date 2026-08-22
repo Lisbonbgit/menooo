@@ -1,7 +1,7 @@
 import { PaymentsService } from './payments.service';
 
 function makeService(sessionsCreate: jest.Mock) {
-  const svc = new PaymentsService({} as any);
+  const svc = new PaymentsService({} as any, { emitNewOrder: jest.fn() } as any);
   (svc as any).stripe = { checkout: { sessions: { create: sessionsCreate } } };
   return svc;
 }

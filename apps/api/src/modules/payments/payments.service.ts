@@ -1,13 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import Stripe from 'stripe';
 import { PrismaService } from '../../prisma/prisma.service';
+import { OrdersGateway } from '../orders/orders.gateway';
 import { signState, verifyState } from './state.util';
 
 @Injectable()
 export class PaymentsService {
   private readonly stripe: Stripe | null;
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly gateway: OrdersGateway,
+  ) {
     const key = process.env.STRIPE_SECRET_KEY;
     this.stripe = key ? new Stripe(key) : null;
   }
@@ -121,5 +125,53 @@ export class PaymentsService {
     );
     if (!session.url) throw new Error('Sessão de pagamento sem URL.');
     return { url: session.url };
+  }
+
+  /**
+   * Webhook do Connect: confirma (ou falha) o pagamento de uma encomenda.
+   * Idempotente — um 2.º evento para o mesmo pedido não re-emite nem duplica.
+   */
+  async handleConnectWebhook(rawBody: Buffer, signature: string): Promise<void> {
+    if (!this.stripe) return;
+    const secret = process.env.STRIPE_CONNECT_WEBHOOK_SECRET;
+    if (!secret) return;
+    const event = this.stripe.webhooks.constructEvent(rawBody, signature, secret);
+
+    if (event.type === 'checkout.session.completed') {
+      const session = event.data.object as { metadata?: { orderId?: string }; payment_intent?: string };
+      const orderId = session.metadata?.orderId;
+      if (!orderId) return;
+      const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+      if (!order || order.paymentStatus === 'PAID') return; // idempotente
+      const updated = await this.prisma.order.update({
+        where: { id: orderId },
+        data: { paymentStatus: 'PAID', stripePaymentIntentId: session.payment_intent ?? null },
+      });
+      this.gateway.emitNewOrder(updated.tenantId, updated); // só agora entra na cozinha
+      return;
+    }
+
+    if (event.type === 'checkout.session.expired' || event.type === 'checkout.session.async_payment_failed') {
+      const session = event.data.object as { metadata?: { orderId?: string } };
+      const orderId = session.metadata?.orderId;
+      if (!orderId) return;
+      const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+      if (!order || order.paymentStatus !== 'PENDING') return;
+      await this.prisma.order.update({ where: { id: orderId }, data: { paymentStatus: 'FAILED' } });
+    }
+  }
+
+  /** Devolve o dinheiro do pedido na conta ligada do restaurante. */
+  async refundOrder(order: { stripePaymentIntentId: string | null; tenantId: string }): Promise<void> {
+    if (!this.stripe || !order.stripePaymentIntentId) return;
+    const t = await this.prisma.tenant.findUnique({
+      where: { id: order.tenantId },
+      select: { stripeConnectAccountId: true },
+    });
+    if (!t?.stripeConnectAccountId) return;
+    await this.stripe.refunds.create(
+      { payment_intent: order.stripePaymentIntentId },
+      { stripeAccount: t.stripeConnectAccountId },
+    );
   }
 }
