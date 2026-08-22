@@ -242,8 +242,14 @@ export class PaymentsService {
 
   /**
    * Devolve o dinheiro do pedido na conta ligada do restaurante.
-   * Rebenta em vez de sair em silêncio: quem chama marca REFUNDED e não pode
-   * fazê-lo sem o dinheiro ter mesmo voltado.
+   *
+   * Contrato (quem chama — cancelar/rejeitar — tem de contar com isto):
+   * - Rebenta em vez de sair em silêncio: quem chama marca REFUNDED e não pode
+   *   fazê-lo sem o dinheiro ter mesmo voltado.
+   * - É seguro repetir: vai com chave de idempotência pelo `payment_intent`,
+   *   por isso uma 2.ª tentativa de cancelar não devolve o dinheiro duas vezes.
+   * - Dinheiro já devolvido é sucesso (não rebenta), senão um pedido ficava
+   *   para sempre impossível de cancelar no painel.
    */
   async refundOrder(order: { stripePaymentIntentId: string | null; tenantId: string }): Promise<void> {
     if (!this.stripe) throw new ServiceUnavailableException('Stripe indisponível — reembolso não feito.');
@@ -259,9 +265,33 @@ export class PaymentsService {
         'O restaurante já não tem o Stripe ligado — reembolso não feito.',
       );
     }
-    await this.stripe.refunds.create(
-      { payment_intent: order.stripePaymentIntentId },
-      { stripeAccount: t.stripeConnectAccountId },
-    );
+    try {
+      await this.stripe.refunds.create(
+        { payment_intent: order.stripePaymentIntentId },
+        {
+          stripeAccount: t.stripeConnectAccountId,
+          // repetir o cancelar não pode devolver o dinheiro duas vezes
+          idempotencyKey: `refund_${order.stripePaymentIntentId}`,
+        },
+      );
+    } catch (err) {
+      const code = (err as { code?: string; raw?: { code?: string } })?.code ??
+        (err as { raw?: { code?: string } })?.raw?.code;
+      if (code === 'charge_already_refunded') {
+        // o dinheiro já voltou — deixar rebentar prendia o pedido no painel para sempre
+        this.logger.warn(
+          `Pedido do tenant ${order.tenantId}: ${order.stripePaymentIntentId} já estava reembolsado.`,
+        );
+        return;
+      }
+      this.logger.error(
+        `Reembolso de ${order.stripePaymentIntentId} falhou (${code ?? 'sem código'}): ${
+          (err as Error)?.message ?? err
+        }`,
+      );
+      throw new ServiceUnavailableException(
+        'Não deu para devolver o dinheiro no Stripe. Tenta outra vez daqui a pouco.',
+      );
+    }
   }
 }

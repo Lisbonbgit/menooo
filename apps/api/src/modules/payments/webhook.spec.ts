@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { PaymentStatus, OrderStatus } from '@prisma/client';
 
@@ -203,15 +204,39 @@ describe('handleConnectWebhook', () => {
   });
 });
 
+/** Erro do Stripe tal como o SDK o atira (tem `code`). */
+function stripeError(code: string) {
+  return Object.assign(new Error(code), { code, type: 'StripeInvalidRequestError' });
+}
+
 describe('refundOrder', () => {
-  it('reembolsa na conta ligada do restaurante', async () => {
+  it('reembolsa na conta ligada do restaurante, com chave de idempotencia', async () => {
     const { svc, prisma } = svcWith(orderRow());
     prisma.tenant.findUnique.mockResolvedValue({ stripeConnectAccountId: ACCT });
     await svc.refundOrder({ stripePaymentIntentId: 'pi_1', tenantId: 'ten_1' });
     expect((svc as any).stripe.refunds.create).toHaveBeenCalledWith(
       { payment_intent: 'pi_1' },
-      { stripeAccount: ACCT },
+      // sem chave, uma 2.a tentativa de cancelar devolvia o dinheiro DUAS vezes
+      { stripeAccount: ACCT, idempotencyKey: 'refund_pi_1' },
     );
+  });
+
+  it('dinheiro ja devolvido (charge_already_refunded) nao rebenta: o cancelar nao pode ficar preso', async () => {
+    const { svc, prisma } = svcWith(orderRow());
+    prisma.tenant.findUnique.mockResolvedValue({ stripeConnectAccountId: ACCT });
+    (svc as any).stripe.refunds.create.mockRejectedValue(stripeError('charge_already_refunded'));
+    await expect(
+      svc.refundOrder({ stripePaymentIntentId: 'pi_1', tenantId: 'ten_1' }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('erro de rede do Stripe rebenta (o pedido nao pode ser dado como reembolsado)', async () => {
+    const { svc, prisma } = svcWith(orderRow());
+    prisma.tenant.findUnique.mockResolvedValue({ stripeConnectAccountId: ACCT });
+    (svc as any).stripe.refunds.create.mockRejectedValue(stripeError('api_connection_error'));
+    await expect(
+      svc.refundOrder({ stripePaymentIntentId: 'pi_1', tenantId: 'ten_1' }),
+    ).rejects.toThrow(ServiceUnavailableException);
   });
 
   it('falha (não devolve em silêncio) quando o pedido não tem pagamento online', async () => {

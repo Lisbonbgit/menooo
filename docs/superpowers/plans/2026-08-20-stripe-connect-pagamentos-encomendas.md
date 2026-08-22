@@ -764,7 +764,7 @@ git commit -m "feat(orders): pagamento CARD_ONLINE (checkoutUrl, emite so apos p
 - Create/estender (test): no spec de orders
 
 **Interfaces:**
-- Consumes: `PaymentsService.refundOrder` (task 4).
+- Consumes: `PaymentsService.refundOrder` (task 4). **Contrato (mudou face ao rascunho): rebenta** (`BadRequestException` se o pedido não tem pagamento online, `ServiceUnavailableException` se o Stripe/conta ligada falha) em vez de sair em silêncio; é **seguro repetir** (chave de idempotência pelo `payment_intent`) e trata "já reembolsado" como sucesso. Quem chama tem de **envolver a chamada em `try/catch`**: só marca `REFUNDED` se ela passar, e num erro deixa o pedido como estava e devolve o erro ao painel — nunca pode ficar um pedido impossível de cancelar.
 
 - [ ] **Step 1: Teste (falha primeiro)** — cancelar pedido `CARD_ONLINE` + `paymentStatus=PAID` chama `payments.refundOrder` e marca `REFUNDED`; cancelar pedido a dinheiro NÃO reembolsa.
 
@@ -933,4 +933,6 @@ git commit -m "chore(payments): env do Stripe Connect (inerte ate haver config)"
 
 ## Notas de config (fora do plano — passo do humano no dia de ativar)
 
-Para ligar em produção (não bloqueia a construção nem o merge): (1) ativar **Connect** na conta Stripe do Menooo e obter o **`client_id`** (Settings → Connect); (2) registar a `redirect_uri` `https://api.menooo.com/api/payments/connect/callback`; (3) criar um **webhook de eventos de contas ligadas** apontado a `https://api.menooo.com/api/payments/connect/webhook` (eventos `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_failed`) e copiar o **signing secret** para `STRIPE_CONNECT_WEBHOOK_SECRET`; (4) pôr as duas variáveis no `/root/comanda/.env` + `up -d --build`.
+Para ligar em produção (não bloqueia a construção nem o merge): (1) ativar **Connect** na conta Stripe do Menooo e obter o **`client_id`** (Settings → Connect); (2) registar a `redirect_uri` `https://api.menooo.com/api/payments/connect/callback`; (3) criar um **webhook de eventos de contas ligadas** apontado a `https://api.menooo.com/api/payments/connect/webhook` (eventos `checkout.session.completed`, **`checkout.session.async_payment_succeeded`**, `checkout.session.expired`, `checkout.session.async_payment_failed`) e copiar o **signing secret** para `STRIPE_CONNECT_WEBHOOK_SECRET`; (4) pôr as duas variáveis no `/root/comanda/.env` + `up -d --build`.
+
+> **Não esquecer o `async_payment_succeeded`.** Nos métodos diferidos (Multibanco/MB Way) o `checkout.session.completed` chega ainda **por pagar** e a API ignora-o de propósito; sem subscrever `checkout.session.async_payment_succeeded` o dinheiro entra e a encomenda **nunca** fica `PAID` nem chega à cozinha. O webhook tem mesmo de ser o de **eventos de contas ligadas** (Connect), não o da conta-plataforma.
