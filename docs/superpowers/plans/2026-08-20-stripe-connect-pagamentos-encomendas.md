@@ -51,15 +51,37 @@
   stripePaymentIntentId String?
 ```
 
-- [ ] **Step 3: Gerar a migração**
+- [ ] **Step 3: Escrever a migração À MÃO (NÃO usar `migrate dev`)**
 
-Run: `cd apps/api && PATH="$HOME/.local/node/bin:$HOME/Library/pnpm:$PATH" pnpm prisma migrate dev --name stripe_connect`
-Expected: cria `migration.sql` com `ALTER TABLE "Tenant" ADD COLUMN ...` e `ALTER TABLE "Order" ADD COLUMN "stripePaymentIntentId"`, aplica sem erros, regenera o client.
+**Não há Postgres local** (porta 5432 fechada) e a prod aplica migrações via
+`prisma migrate deploy` no `apps/api/docker-entrypoint.sh`. Logo: escreve-se o
+`migration.sql` manualmente (aditivo, seguro) e regenera-se o client sem BD.
 
-- [ ] **Step 4: Confirmar que compila**
+Criar a pasta com timestamp posterior à última migração (`20260729194225_delivery_couriers`):
+```bash
+cd /Users/matheus.moraes/dev/comanda/apps/api
+MIG="prisma/migrations/$(date +%Y%m%d%H%M%S)_stripe_connect"
+mkdir -p "$MIG"
+```
+Escrever `"$MIG/migration.sql"` com exatamente:
+```sql
+-- AlterTable: campos Stripe Connect no Tenant
+ALTER TABLE "Tenant" ADD COLUMN     "stripeConnectAccountId" TEXT,
+ADD COLUMN     "stripeChargesEnabled" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN     "stripePayoutsEnabled" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN     "stripeConnectedAt" TIMESTAMP(3);
 
-Run: `PATH="$HOME/.local/node/bin:$HOME/Library/pnpm:$PATH" pnpm --filter @comanda/api typecheck`
-Expected: sem erros.
+-- AlterTable: PaymentIntent do pedido (para reembolso)
+ALTER TABLE "Order" ADD COLUMN     "stripePaymentIntentId" TEXT;
+
+-- CreateIndex: unicidade da conta ligada
+CREATE UNIQUE INDEX "Tenant_stripeConnectAccountId_key" ON "Tenant"("stripeConnectAccountId");
+```
+
+- [ ] **Step 4: Regenerar o client e confirmar que compila**
+
+Run: `PATH="$HOME/.local/node/bin:$HOME/Library/pnpm:$PATH" pnpm --filter @comanda/api prisma:generate && PATH="$HOME/.local/node/bin:$HOME/Library/pnpm:$PATH" pnpm --filter @comanda/api typecheck`
+Expected: `prisma generate` corre sem tocar na BD (só lê o schema); typecheck sem erros e o client já reconhece `tenant.stripeConnectAccountId` e `order.stripePaymentIntentId`.
 
 - [ ] **Step 5: Commit**
 
@@ -703,10 +725,10 @@ if (isOnline) {
   throw new BadRequestException('Método de pagamento indisponível.');
 }
 
-// ... cálculo de preços e criação do pedido dentro da $transaction como hoje,
-// mas com paymentStatus explícito:
-//   data: { ..., paymentStatus: isOnline ? PaymentStatus.PENDING : PaymentStatus.PENDING }
-// (fica PENDING nos dois; a diferença é a emissão abaixo)
+// ... cálculo de preços e criação do pedido dentro da $transaction como hoje.
+// O pedido nasce sempre com paymentStatus=PENDING (o default do schema já é PENDING;
+// não é preciso passá-lo explicitamente). A ÚNICA diferença do caminho online é a
+// emissão condicional abaixo — não se emite para a cozinha até o webhook confirmar.
 
 // SUBSTITUIR a emissão atual `this.gateway.emitNewOrder(tenant.id, order)` por:
 if (isOnline) {
@@ -785,21 +807,17 @@ git commit -m "feat(orders): reembolso Stripe ao cancelar pedido pago online"
 
 - [ ] **Step 1: Alargar o tipo local** `type PaymentMethod = 'CASH' | 'CARD_ON_DELIVERY' | 'CARD_ONLINE';` (linha ~27).
 
-- [ ] **Step 2: Nova `ChoiceButton`** na secção "Pagamento" (~linha 351), só se `store.onlinePaymentEnabled`:
+- [ ] **Step 2: Nova `ChoiceButton`** na secção "Pagamento" (a seguir ao botão `CARD_ON_DELIVERY`, ~linha 357). O componente real é `function ChoiceButton({ active, onClick, icon, children })` — o rótulo vai como **children**, não como prop `label`. Renderizar só se `store.onlinePaymentEnabled`:
 
 ```tsx
 {store.onlinePaymentEnabled && (
-  <ChoiceButton
-    active={payment === 'CARD_ONLINE'}
-    onClick={() => setPayment('CARD_ONLINE')}
-    icon={<CreditCard size={18} />}
-    label="Pagar com cartão / MB Way"
-    hint="Pagas agora, online"
-  />
+  <ChoiceButton active={payment === 'CARD_ONLINE'} onClick={() => setPayment('CARD_ONLINE')} icon={<CreditCard size={16} />}>
+    Cartão / MB Way
+  </ChoiceButton>
 )}
 ```
 
-(Usar o mesmo componente/ícones já importados; `CreditCard` já é usado no "Cartão na entrega".)
+(`CreditCard` já está importado do lucide, já usado no botão "Cartão na entrega".)
 
 - [ ] **Step 3: Ramificar o `submit()`** (~linha 175). Depois do `api.post(... , { ..., paymentMethod: payment, ... })`, tratar `checkoutUrl`:
 
