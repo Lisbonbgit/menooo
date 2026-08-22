@@ -84,4 +84,42 @@ export class PaymentsService {
       },
     });
   }
+
+  private storeBase(): string {
+    return process.env.STORE_URL ?? 'https://menooo.com';
+  }
+
+  async createOrderCheckout(
+    order: { id: string; number: number; total: unknown; trackToken: string; customerEmail?: string | null },
+    tenant: { slug: string; name: string; currency: string; stripeConnectAccountId: string | null },
+  ): Promise<{ url: string }> {
+    if (!this.stripe) throw new Error('Stripe indisponível.');
+    if (!tenant.stripeConnectAccountId) throw new Error('Restaurante sem Stripe ligado.');
+    const cents = Math.round(Number(order.total) * 100);
+    const store = this.storeBase();
+    const session = await this.stripe.checkout.sessions.create(
+      {
+        mode: 'payment',
+        line_items: [
+          {
+            price_data: {
+              currency: (tenant.currency || 'EUR').toLowerCase(),
+              unit_amount: cents,
+              product_data: { name: `Encomenda #${order.number} · ${tenant.name}` },
+            },
+            quantity: 1,
+          },
+        ],
+        customer_email: order.customerEmail ?? undefined,
+        metadata: { orderId: order.id },
+        payment_intent_data: { metadata: { orderId: order.id } },
+        success_url: `${store}/${tenant.slug}/pedido/${order.trackToken}?pago=1`,
+        cancel_url: `${store}/${tenant.slug}/checkout?cancelado=1`,
+        locale: 'pt',
+      },
+      { stripeAccount: tenant.stripeConnectAccountId },
+    );
+    if (!session.url) throw new Error('Sessão de pagamento sem URL.');
+    return { url: session.url };
+  }
 }
