@@ -1,4 +1,11 @@
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  InternalServerErrorException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { THROTTLER_SKIP } from '@nestjs/throttler/dist/throttler.constants';
+import Stripe from 'stripe';
 import { PaymentsController } from './payments.controller';
 
 describe('PaymentsController', () => {
@@ -51,6 +58,10 @@ describe('PaymentsController', () => {
 
   describe('webhook', () => {
     const req = (rawBody?: Buffer) => ({ headers: {}, rawBody }) as any;
+    const assinaturaInvalida = () =>
+      new Stripe.errors.StripeSignatureVerificationError('sig_falsa', '{}', {
+        message: 'No signatures found matching the expected signature for payload.',
+      });
 
     it('entrega o corpo cru e a assinatura ao serviço', async () => {
       service.handleConnectWebhook.mockResolvedValue(undefined);
@@ -59,10 +70,8 @@ describe('PaymentsController', () => {
       expect(service.handleConnectWebhook).toHaveBeenCalledWith(body, 'sig_1');
     });
 
-    it('assinatura inválida vira 400 (senão o Stripe repetia o evento durante dias)', async () => {
-      service.handleConnectWebhook.mockRejectedValue(
-        new Error('No signatures found matching the expected signature for payload.'),
-      );
+    it('assinatura inválida do SDK vira 400 — o que nunca pode acontecer é responder 200, porque o Stripe dava o evento por entregue e o pagamento por confirmar desaparecia em silêncio', async () => {
+      service.handleConnectWebhook.mockRejectedValue(assinaturaInvalida());
       await expect(ctrl.webhook(req(Buffer.from('{}')), 'sig_falsa')).rejects.toBeInstanceOf(
         BadRequestException,
       );
@@ -85,6 +94,29 @@ describe('PaymentsController', () => {
       await expect(ctrl.webhook(req(Buffer.from('{}')), 'sig_1')).rejects.toBeInstanceOf(
         ServiceUnavailableException,
       );
+    });
+
+    it('erro cru a confirmar o pagamento sobe como 500 (não 400) e fica logado com a causa', async () => {
+      const causa = new Error('a base de dados está em baixo');
+      service.handleConnectWebhook.mockRejectedValue(causa);
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      try {
+        const promessa = ctrl.webhook(req(Buffer.from('{}')), 'sig_1');
+        await expect(promessa).rejects.toBeInstanceOf(InternalServerErrorException);
+        await expect(promessa).rejects.not.toBeInstanceOf(BadRequestException);
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining('a base de dados está em baixo'),
+          causa.stack,
+        );
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('fica fora do limitador de pedidos (uma rajada do Stripe não pode dar 429 e atrasar a cozinha)', () => {
+      expect(
+        Reflect.getMetadata(`${THROTTLER_SKIP}default`, PaymentsController.prototype.webhook),
+      ).toBe(true);
     });
   });
 });
