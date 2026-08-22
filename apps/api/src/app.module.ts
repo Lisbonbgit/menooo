@@ -15,6 +15,7 @@ import { DineTablesModule } from './modules/dine-tables/dine-tables.module';
 import { CouriersModule } from './modules/couriers/couriers.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { BillingModule } from './modules/billing/billing.module';
+import { PaymentsModule } from './modules/payments/payments.module';
 import { HealthModule } from './modules/health/health.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
@@ -36,6 +37,7 @@ import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
     CouriersModule,
     AdminModule,
     BillingModule,
+    PaymentsModule,
     HealthModule,
     UploadsModule,
   ],
