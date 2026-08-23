@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException, Logger } from '@nestjs/common';
 import { OrderStatus, OrderType, PaymentMethod, PaymentStatus } from '@prisma/client';
 import { OrdersService } from './orders.service';
 import { CreatePublicOrderDto } from './dto/create-order.dto';
@@ -48,11 +48,15 @@ function make(tenantOverrides: Partial<typeof OPEN_TENANT> = {}) {
         { id: 'p1', name: 'Margherita', price: 10, vatRate: 23, modifierGroupLinks: [] },
       ]),
     },
-    order: { findMany: jest.fn(), count: jest.fn() },
+    order: { findMany: jest.fn(), count: jest.fn(), delete: jest.fn().mockResolvedValue({}) },
+    coupon: { update: jest.fn().mockResolvedValue({}) },
     $transaction: jest.fn((fn: any) => fn(tx)),
   };
   const gateway = { emitNewOrder: jest.fn(), emitOrderUpdated: jest.fn() };
-  const promotions = { resolveDelivery: jest.fn().mockReturnValue({ feeCents: 0, minOrderCents: 0 }) };
+  const promotions = {
+    resolveDelivery: jest.fn().mockReturnValue({ feeCents: 0, minOrderCents: 0 }),
+    evaluateCoupon: jest.fn(),
+  };
   const mail = {};
   const payments = {
     createOrderCheckout: jest.fn().mockResolvedValue({ url: 'https://checkout.stripe.com/c/pay/cs_1' }),
@@ -64,23 +68,35 @@ function make(tenantOverrides: Partial<typeof OPEN_TENANT> = {}) {
     mail as any,
     payments as any,
   );
-  return { svc, prisma, tx, gateway, payments, tenant };
+  return { svc, prisma, tx, gateway, payments, promotions, tenant };
 }
 
-const dto = (paymentMethod: PaymentMethod): CreatePublicOrderDto => ({
+const dto = (
+  paymentMethod: PaymentMethod,
+  extra: Partial<CreatePublicOrderDto> = {},
+): CreatePublicOrderDto => ({
   type: OrderType.PICKUP,
   customerName: 'Ana',
   customerPhone: '912345678',
   customerEmail: 'ana@x.pt',
   paymentMethod,
   items: [{ productId: 'p1', quantity: 1 }],
+  ...extra,
 });
 
 describe('OrdersService.createPublicOrder — CARD_ONLINE', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
   it('recusa CARD_ONLINE se a loja não tem Stripe ligado', async () => {
     const { svc, tx, payments } = make();
+    // a mensagem exata importa: o guard ANTIGO já rejeitava CARD_ONLINE com
+    // 'Método de pagamento indisponível.' — afirmar só BadRequestException seria verde
+    // sem esta funcionalidade nenhuma.
     await expect(svc.createPublicOrder('pizzaria-demo', dto(PaymentMethod.CARD_ONLINE))).rejects.toThrow(
-      BadRequestException,
+      'Pagamento online indisponível nesta loja.',
     );
     expect(tx.order.create).not.toHaveBeenCalled();
     expect(payments.createOrderCheckout).not.toHaveBeenCalled();
@@ -103,8 +119,10 @@ describe('OrdersService.createPublicOrder — CARD_ONLINE', () => {
 
     const created = tx.order.create.mock.calls[0][0];
     expect(created.data.paymentMethod).toBe(PaymentMethod.CARD_ONLINE);
-    // nunca nasce pago: ou não se passa paymentStatus (default PENDING) ou passa-se PENDING
-    expect(created.data.paymentStatus ?? PaymentStatus.PENDING).toBe(PaymentStatus.PENDING);
+    // nunca nasce pago: o create ou não leva paymentStatus (default PENDING do schema)
+    // ou leva PENDING — leve PAID e este teste fica vermelho.
+    expect([undefined, PaymentStatus.PENDING]).toContain(created.data.paymentStatus);
+    expect(res.paymentStatus).toBe(PaymentStatus.PENDING);
 
     expect(gateway.emitNewOrder).not.toHaveBeenCalled();
     expect(payments.createOrderCheckout).toHaveBeenCalledWith(
@@ -127,6 +145,71 @@ describe('OrdersService.createPublicOrder — CARD_ONLINE', () => {
     await expect(svc.createPublicOrder('pizzaria-demo', dto(PaymentMethod.MBWAY))).rejects.toThrow(
       'Método de pagamento indisponível.',
     );
+  });
+
+  it('recusa CARD_ONLINE quando o total fica abaixo do mínimo do Stripe (0,50 €)', async () => {
+    // cupão de 100% + levantamento = 0,00 € a pagar. O Stripe não abre sessões abaixo
+    // de 0,50 €: sem esta guarda o cliente levava um erro do gateway já com o pedido
+    // gravado e o cupão queimado.
+    const { svc, tx, payments, promotions } = make({
+      stripeConnectAccountId: 'acct_1',
+      stripeChargesEnabled: true,
+    });
+    promotions.evaluateCoupon.mockResolvedValue({
+      valid: true,
+      discountCents: 1000,
+      couponId: 'c1',
+      code: 'TUDOGRATIS',
+    });
+
+    const err: any = await svc
+      .createPublicOrder('pizzaria-demo', dto(PaymentMethod.CARD_ONLINE, { couponCode: 'tudogratis' }))
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toContain('0,50 €');
+    expect(tx.order.create).not.toHaveBeenCalled();
+    expect(tx.coupon.update).not.toHaveBeenCalled();
+    expect(payments.createOrderCheckout).not.toHaveBeenCalled();
+  });
+
+  it('se o checkout do Stripe rebentar, desfaz o pedido e devolve a utilização do cupão', async () => {
+    // Sem compensação ficava um pedido fantasma PENDING (que o painel esconde) e uma
+    // utilização de cupão limitado gasta sem venda nenhuma — e o cliente com um 500 cru.
+    const { svc, prisma, tx, gateway, payments, promotions } = make({
+      stripeConnectAccountId: 'acct_1',
+      stripeChargesEnabled: true,
+    });
+    promotions.evaluateCoupon.mockResolvedValue({
+      valid: true,
+      discountCents: 100,
+      couponId: 'c1',
+      code: 'MENOS1',
+    });
+    payments.createOrderCheckout.mockRejectedValue(new Error('Stripe em baixo'));
+
+    const err: any = await svc
+      .createPublicOrder('pizzaria-demo', dto(PaymentMethod.CARD_ONLINE, { couponCode: 'menos1' }))
+      .catch((e) => e);
+
+    // nada de 500 cru: o cliente recebe uma explicação
+    expect(err).toBeInstanceOf(HttpException);
+    expect(err.getStatus()).not.toBe(500);
+    expect(err.message).toMatch(/pagamento/i);
+    expect(err.message).not.toContain('Stripe em baixo');
+
+    // o cupão chegou a ser consumido dentro da transação...
+    expect(tx.coupon.update).toHaveBeenCalledWith({
+      where: { id: 'c1' },
+      data: { usedCount: { increment: 1 } },
+    });
+    // ...e é devolvido, tal como o pedido fantasma é apagado
+    expect(prisma.order.delete).toHaveBeenCalledWith({ where: { id: 'o1' } });
+    expect(prisma.coupon.update).toHaveBeenCalledWith({
+      where: { id: 'c1' },
+      data: { usedCount: { decrement: 1 } },
+    });
+    expect(gateway.emitNewOrder).not.toHaveBeenCalled();
   });
 });
 

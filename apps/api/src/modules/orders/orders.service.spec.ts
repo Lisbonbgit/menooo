@@ -1,5 +1,5 @@
 import { BadRequestException, Logger } from '@nestjs/common';
-import { OrderStatus, OrderType } from '@prisma/client';
+import { OrderStatus, OrderType, PaymentMethod, PaymentStatus } from '@prisma/client';
 import { OrdersService } from './orders.service';
 
 type AnyFn = jest.Mock;
@@ -293,5 +293,81 @@ describe('OrdersService.assignCourier', () => {
       data: { courierId: null },
     });
     expect(res).toEqual(expect.objectContaining({ courierId: null }));
+  });
+});
+
+describe('OrdersService.updateStatus — não se confeciona o que não está pago', () => {
+  // Esconder o pedido da listagem não chega: quem souber o id (a cozinha inclusive)
+  // podia aceitar e fazer uma encomenda online que nunca foi paga. A porta fecha-se
+  // na máquina de estados. Recusar/cancelar tem de continuar possível — senão o
+  // checkout abandonado ficava preso para sempre.
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const porPagar = (over: Record<string, unknown> = {}) => ({
+    paymentMethod: PaymentMethod.CARD_ONLINE,
+    paymentStatus: PaymentStatus.PENDING,
+    ...over,
+  });
+
+  it('recusa PENDING→ACCEPTED num CARD_ONLINE por pagar', async () => {
+    const { svc, prisma, base } = make();
+    prisma.order.findFirst.mockResolvedValue({ ...base, ...porPagar(), status: OrderStatus.PENDING });
+    const err: any = await svc.updateStatus('t1', 'o1', OrderStatus.ACCEPTED).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toContain('ainda não foi paga');
+    expect(prisma.order.update).not.toHaveBeenCalled();
+  });
+
+  it('recusa ACCEPTED→PREPARING num CARD_ONLINE cujo pagamento falhou', async () => {
+    const { svc, prisma, base } = make();
+    prisma.order.findFirst.mockResolvedValue({
+      ...base,
+      ...porPagar({ paymentStatus: PaymentStatus.FAILED }),
+      status: OrderStatus.ACCEPTED,
+    });
+    await expect(svc.updateStatus('t1', 'o1', OrderStatus.PREPARING)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(prisma.order.update).not.toHaveBeenCalled();
+  });
+
+  it('deixa RECUSAR um CARD_ONLINE por pagar (não pode ficar preso)', async () => {
+    const { svc, prisma, base } = make();
+    const row = { ...base, ...porPagar(), status: OrderStatus.PENDING };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.REJECTED });
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.REJECTED);
+    await flush();
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.REJECTED },
+    });
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.REJECTED }));
+  });
+
+  it('deixa CANCELAR um CARD_ONLINE por pagar', async () => {
+    const { svc, prisma, base } = make();
+    const row = { ...base, ...porPagar(), status: OrderStatus.ACCEPTED };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.CANCELLED });
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
+    await flush();
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.CANCELLED }));
+  });
+
+  it('não estorva o caminho normal: CARD_ONLINE já PAID aceita-se como sempre', async () => {
+    const { svc, prisma, base } = make();
+    const row = { ...base, ...porPagar({ paymentStatus: PaymentStatus.PAID }), status: OrderStatus.PENDING };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.ACCEPTED });
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.ACCEPTED);
+    await flush();
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.ACCEPTED }));
   });
 });

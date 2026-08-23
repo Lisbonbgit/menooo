@@ -1,4 +1,10 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { OrderStatus, OrderType, PaymentMethod, PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreatePublicOrderDto } from './dto/create-order.dto';
@@ -22,10 +28,22 @@ const OFFLINE_METHODS: PaymentMethod[] = [PaymentMethod.CASH, PaymentMethod.CARD
  * um checkout abandonado não é receita nem trabalho na cozinha. Passa a contar
  * quando o webhook o marcar PAID.
  */
+const UNPAID_ONLINE_STATUSES: PaymentStatus[] = [PaymentStatus.PENDING, PaymentStatus.FAILED];
+
 const UNPAID_ONLINE = {
   paymentMethod: PaymentMethod.CARD_ONLINE,
-  paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.FAILED] },
+  paymentStatus: { in: UNPAID_ONLINE_STATUSES },
 };
+
+const isUnpaidOnline = (order: { paymentMethod: PaymentMethod; paymentStatus: PaymentStatus }) =>
+  order.paymentMethod === PaymentMethod.CARD_ONLINE &&
+  UNPAID_ONLINE_STATUSES.includes(order.paymentStatus);
+
+/** Estados que um pedido por pagar PODE sempre alcançar — senão ficava preso para sempre. */
+const ABANDON_STATUSES: OrderStatus[] = [OrderStatus.REJECTED, OrderStatus.CANCELLED];
+
+/** O Stripe não abre sessões de pagamento abaixo de 0,50 € (mínimo da moeda). */
+const STRIPE_MIN_CENTS = 50;
 
 // transições de estado permitidas (máquina de estados da encomenda)
 const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
@@ -133,6 +151,15 @@ export class OrdersService {
     const deliveryCents = delivery.feeCents;
     const totalCents = subtotalCents - discountCents + deliveryCents;
 
+    // Com um cupão de 100% (e sem taxa de entrega) o total pode dar 0,00 €, e o Stripe
+    // recusa sessões abaixo de 0,50 €. Rejeita-se AQUI, antes de gravar seja o que for:
+    // depois da transação já havia pedido criado e cupão queimado para deitar fora.
+    if (isOnline && totalCents < STRIPE_MIN_CENTS) {
+      throw new BadRequestException(
+        'O total é baixo demais para pagares com cartão (mínimo 0,50 €). Escolhe outro método de pagamento.',
+      );
+    }
+
     // IVA incluído nos preços. O desconto reparte-se proporcionalmente pelas linhas.
     const netSubtotalCents = subtotalCents - discountCents;
     let vatCents = 0;
@@ -199,13 +226,51 @@ export class OrdersService {
     // Pagamento online: o pedido nasce PENDING (default do schema) e NÃO vai para a
     // cozinha — só o webhook do Stripe, ao marcá-lo PAID, é que o emite.
     if (isOnline) {
-      const { url } = await this.payments.createOrderCheckout(order, tenant);
-      return { ...order, checkoutUrl: url };
+      try {
+        const { url } = await this.payments.createOrderCheckout(order, tenant);
+        return { ...order, checkoutUrl: url };
+      } catch (e: any) {
+        // A transação já commitou. Sem compensar ficava um pedido fantasma que o painel
+        // esconde (por não estar pago) MAIS uma utilização de cupão gasta sem venda —
+        // e o cliente com um 500 cru na cara.
+        this.logger.error(
+          `checkout online falhou (pedido ${order.id}): ${e?.message ?? e}`,
+        );
+        await this.undoUnpaidOrder(order.id, couponId);
+        throw new ServiceUnavailableException(
+          'Não deu para abrir o pagamento. Tenta outra vez ou escolhe outro método de pagamento.',
+        );
+      }
     }
 
     // notificar o painel do restaurante em tempo real
     this.gateway.emitNewOrder(tenant.id, order);
     return order;
+  }
+
+  /**
+   * Desfaz o que a transação gravou quando o pagamento online nem chega a abrir:
+   * apaga o pedido (as linhas caem por cascata) e devolve a utilização do cupão.
+   * Nunca lança — o erro que interessa ao cliente é o do pagamento; aqui só se regista
+   * o que não deu para limpar.
+   */
+  private async undoUnpaidOrder(orderId: string, couponId?: string) {
+    try {
+      await this.prisma.order.delete({ where: { id: orderId } });
+    } catch (e: any) {
+      this.logger.error(`não deu para apagar o pedido ${orderId}: ${e?.message ?? e}`);
+    }
+    if (!couponId) return;
+    try {
+      await this.prisma.coupon.update({
+        where: { id: couponId },
+        data: { usedCount: { decrement: 1 } },
+      });
+    } catch (e: any) {
+      this.logger.error(
+        `não deu para devolver a utilização do cupão ${couponId}: ${e?.message ?? e}`,
+      );
+    }
   }
 
   // ==========================================================================
@@ -221,6 +286,15 @@ export class OrdersService {
     if (!TRANSITIONS[order.status].includes(status)) {
       throw new BadRequestException(
         `Transição inválida: ${order.status} → ${status}.`,
+      );
+    }
+
+    // Não se confeciona o que não está pago. Esconder o pedido da listagem não chega:
+    // com o id na mão (o tablet da cozinha tem-no) aceitava-se e fazia-se uma encomenda
+    // online nunca paga. Recusar/cancelar continua a poder — senão ficava presa.
+    if (!ABANDON_STATUSES.includes(status) && isUnpaidOnline(order)) {
+      throw new BadRequestException(
+        'A encomenda ainda não foi paga — só a podes aceitar depois de o pagamento entrar.',
       );
     }
 
