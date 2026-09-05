@@ -16,6 +16,8 @@ export interface Store {
   reservationsEnabled: boolean;
   /** Loja aceita pedidos feitos à mesa (Fase 2b) — decide se `/mesa/[qrToken]` mostra carrinho. */
   dineInOrderingEnabled: boolean;
+  /** Loja ligou a sua conta Stripe (Connect) — mostra a opção "Cartão / MB Way" no checkout. */
+  onlinePaymentEnabled?: boolean;
   // Só vêm no payload quando `reservationsEnabled` — a API não publica o contacto e a morada de
   // quem não usa reservas. Opcionais de propósito: o typecheck obriga a tratar a ausência.
   phone?: string | null;

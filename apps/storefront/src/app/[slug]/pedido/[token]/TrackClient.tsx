@@ -1,6 +1,8 @@
 'use client';
 
+import { useEffect } from 'react';
 import { useOrderTracking, useStore } from '@/lib/store-hooks';
+import { useCartStore } from '@/lib/cart-store';
 import { stepsFor, currentStepIndex, isNegative } from '@/lib/order-status';
 import { StoreTheme } from '@/components/StoreTheme';
 
@@ -9,6 +11,14 @@ export function TrackClient({ slug, token }: { slug: string; token: string }) {
   // Independente do fetch do pedido — a loja tem o seu próprio pedido, e o tema tem de se
   // aplicar mesmo nos estados de carregamento/erro (mesmo padrão do ReservaClient).
   const store = useStore(slug);
+  const clearCart = useCartStore((st) => st.clear);
+
+  // o pagamento online confirmou-se (?pago=1, success_url da Checkout Session do Stripe): só
+  // agora se esvazia o carrinho — no redirecionamento para o Stripe ficou intacto de propósito,
+  // para o cliente poder tentar outra vez se desistisse ou o pagamento falhasse.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('pago') === '1') clearCart();
+  }, [clearCart]);
 
   if (isLoading)
     return (

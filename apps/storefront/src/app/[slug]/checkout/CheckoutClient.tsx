@@ -24,7 +24,7 @@ import { AddressMap } from '@/components/AddressMap';
 import { StoreTheme } from '@/components/StoreTheme';
 
 type OrderType = 'DELIVERY' | 'PICKUP';
-type PaymentMethod = 'CASH' | 'CARD_ON_DELIVERY';
+type PaymentMethod = 'CASH' | 'CARD_ON_DELIVERY' | 'CARD_ONLINE';
 
 const inputCls =
   'w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-[14px] shadow-card outline-none transition-colors focus:border-brand';
@@ -211,6 +211,13 @@ export function CheckoutClient({ slug }: { slug: string }) {
           modifierIds: i.modifiers.map((m) => m.id),
         })),
       });
+      if (data.checkoutUrl) {
+        // não esvaziar o carrinho aqui: se o cliente desistir/falhar no Stripe, o cancel_url
+        // devolve-o ao checkout e precisa do carrinho intacto para tentar de novo. Só se limpa
+        // quando o pagamento se confirma, em /pedido/[token] com ?pago=1.
+        window.location.href = data.checkoutUrl;
+        return;
+      }
       clear();
       router.push(`/${slug}/pedido/${data.trackToken}`);
     } catch (err: any) {
@@ -357,6 +364,11 @@ export function CheckoutClient({ slug }: { slug: string }) {
             <ChoiceButton active={payment === 'CARD_ON_DELIVERY'} onClick={() => setPayment('CARD_ON_DELIVERY')} icon={<CreditCard size={16} />}>
               Cartão na entrega
             </ChoiceButton>
+            {s?.onlinePaymentEnabled && (
+              <ChoiceButton active={payment === 'CARD_ONLINE'} onClick={() => setPayment('CARD_ONLINE')} icon={<CreditCard size={16} />}>
+                Cartão / MB Way
+              </ChoiceButton>
+            )}
           </div>
           {payment === 'CASH' && (
             <div className="mt-3.5">
