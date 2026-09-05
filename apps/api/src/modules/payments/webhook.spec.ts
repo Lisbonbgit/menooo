@@ -196,6 +196,41 @@ describe('handleConnectWebhook', () => {
     expect(gateway.emitNewOrder).not.toHaveBeenCalled();
   });
 
+  // Um CARD_ONLINE por pagar PODE ser recusado/cancelado no painel (senão ficava preso).
+  // Se o dinheiro entrar depois disso — MB Way/Multibanco, ou o cliente que acaba o checkout
+  // numa aba ainda aberta — o pedido não pode cair na cozinha nem ficar pago-e-recusado.
+  it('pedido já recusado no painel: devolve o dinheiro e NÃO vai para a cozinha', async () => {
+    const { svc, prisma, gateway } = svcWith(orderRow({ status: OrderStatus.REJECTED }));
+    prisma.tenant.findUnique.mockResolvedValue({ stripeConnectAccountId: ACCT });
+    await svc.handleConnectWebhook(Buffer.from('{}'), 'sig');
+    expect((svc as any).stripe.refunds.create).toHaveBeenCalledWith(
+      { payment_intent: 'pi_1' },
+      { stripeAccount: ACCT, idempotencyKey: 'refund_pi_1' },
+    );
+    expect(prisma.order.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'ord_1', paymentStatus: PaymentStatus.PENDING }),
+        data: expect.objectContaining({
+          paymentStatus: PaymentStatus.REFUNDED,
+          stripePaymentIntentId: 'pi_1',
+        }),
+      }),
+    );
+    expect(gateway.emitNewOrder).not.toHaveBeenCalled();
+  });
+
+  it('cancelado e o Stripe recusa o reembolso: rebenta e deixa-o PENDING (o Stripe repete)', async () => {
+    const { svc, prisma, gateway } = svcWith(orderRow({ status: OrderStatus.CANCELLED }));
+    prisma.tenant.findUnique.mockResolvedValue({ stripeConnectAccountId: ACCT });
+    (svc as any).stripe.refunds.create.mockRejectedValue(stripeError('api_connection_error'));
+    await expect(svc.handleConnectWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow(
+      ServiceUnavailableException,
+    );
+    // nada gravado: na repetição do evento o pedido ainda está PENDING e tenta-se outra vez
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+    expect(gateway.emitNewOrder).not.toHaveBeenCalled();
+  });
+
   it('falha em vez de dar o evento por entregue quando falta o segredo do webhook', async () => {
     delete process.env.STRIPE_CONNECT_WEBHOOK_SECRET;
     const { svc, gateway } = svcWith(orderRow());

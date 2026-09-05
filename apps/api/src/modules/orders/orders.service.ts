@@ -316,7 +316,7 @@ export class OrdersService {
     }
 
     // Recusar/cancelar um pedido que o cliente JÁ pagou online devolve-lhe o dinheiro.
-    // Só se tenta quando há mesmo por onde: sem payment intent, sem Connect configurado ou
+    // Só se tenta quando há mesmo por onde: sem payment intent, sem chave do Stripe ou
     // com o restaurante já desligado do Stripe o reembolso rebentava sempre e o pedido
     // ficava impossível de cancelar no painel — nesses casos cancela-se na mesma e fica o
     // erro no log (o dono devolve à mão). O reembolso corre ANTES de gravar o estado: se o
@@ -331,14 +331,14 @@ export class OrdersService {
       if (
         order.stripePaymentIntentId &&
         order.tenant?.stripeConnectAccountId &&
-        this.payments.isEnabled()
+        this.payments.canRefund()
       ) {
         await this.payments.refundOrder(order);
         refunded = true;
       } else {
         this.logger.error(
           `Pedido ${id} (tenant ${tenantId}) foi ${status} sem reembolso automático: ` +
-            'sem payment intent, sem Stripe Connect ou com a conta do restaurante desligada. ' +
+            'sem payment intent, sem chave do Stripe ou com a conta do restaurante desligada. ' +
             'Devolver o dinheiro à mão no Stripe.',
         );
       }

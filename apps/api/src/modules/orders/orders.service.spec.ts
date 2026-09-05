@@ -48,7 +48,10 @@ function make() {
   const payments = {
     createOrderCheckout: jest.fn(),
     refundOrder: jest.fn().mockResolvedValue(undefined),
-    isEnabled: jest.fn().mockReturnValue(true),
+    canRefund: jest.fn().mockReturnValue(true),
+    // de propósito a FALSO: o client_id do Connect só serve para o onboarding OAuth.
+    // Se o reembolso voltar a depender dele, os testes de devolução abaixo caem.
+    isEnabled: jest.fn().mockReturnValue(false),
   };
   const svc = new OrdersService(
     prisma as any,
@@ -482,9 +485,9 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     expect(res).toEqual(expect.objectContaining({ status: OrderStatus.CANCELLED }));
   });
 
-  it('Stripe Connect desligado na config: cancela na mesma, sem reembolso', async () => {
+  it('sem chave do Stripe na API: cancela na mesma, sem reembolso', async () => {
     const { svc, prisma, payments, base } = make();
-    payments.isEnabled.mockReturnValue(false);
+    payments.canRefund.mockReturnValue(false);
     const row = { ...base, ...pagoOnline(), status: OrderStatus.ACCEPTED };
     prisma.order.findFirst
       .mockResolvedValueOnce(row)

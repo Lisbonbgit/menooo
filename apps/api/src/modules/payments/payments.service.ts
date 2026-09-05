@@ -27,6 +27,15 @@ export class PaymentsService {
     return !!this.stripe && !!process.env.STRIPE_CONNECT_CLIENT_ID;
   }
 
+  /**
+   * Consigo mesmo falar com o Stripe para devolver dinheiro? Só depende da chave da
+   * plataforma — o `STRIPE_CONNECT_CLIENT_ID` é do onboarding OAuth e não tem nada que
+   * ver com reembolsar: se cobrámos, temos de conseguir devolver mesmo sem ele.
+   */
+  canRefund(): boolean {
+    return !!this.stripe;
+  }
+
   private apiBase(): string {
     return process.env.PUBLIC_API_URL ?? 'https://api.menooo.com';
   }
@@ -146,6 +155,7 @@ export class PaymentsService {
         tenantId: true,
         total: true,
         paymentStatus: true,
+        status: true,
         tenant: { select: { stripeConnectAccountId: true, currency: true } },
       },
     });
@@ -207,6 +217,24 @@ export class PaymentsService {
         typeof session.payment_intent === 'string'
           ? session.payment_intent
           : (session.payment_intent?.id ?? null);
+
+      // O painel pode recusar/cancelar um CARD_ONLINE ainda por pagar (senão ficava preso
+      // para sempre). Se o dinheiro entrar depois disso — MB Way/Multibanco, ou o cliente
+      // que acaba o checkout numa aba ainda aberta — o pedido não pode cair na cozinha nem
+      // ficar com o dinheiro do cliente: devolve-se já. O reembolso corre ANTES de gravar,
+      // por isso um erro do Stripe deixa o pedido PENDING e o Stripe repete o evento (o
+      // reembolso é idempotente pelo payment_intent, não devolve duas vezes).
+      if (order.status === 'REJECTED' || order.status === 'CANCELLED') {
+        await this.refundOrder({ stripePaymentIntentId: paymentIntentId, tenantId: order.tenantId });
+        await this.prisma.order.updateMany({
+          where: { id: orderId, paymentStatus: 'PENDING' },
+          data: { paymentStatus: 'REFUNDED', stripePaymentIntentId: paymentIntentId },
+        });
+        this.logger.warn(
+          `Pedido ${orderId} já estava ${order.status} quando o pagamento entrou — dinheiro devolvido ao cliente.`,
+        );
+        return;
+      }
 
       // guarda atómica: só quem apanhar o pedido ainda PENDING é que emite
       const claimed = await this.prisma.order.updateMany({
