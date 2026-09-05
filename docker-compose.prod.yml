@@ -64,6 +64,9 @@ services:
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      # Stripe Connect (pagamento online dos clientes finais) — vazio = desligado
+      STRIPE_CONNECT_CLIENT_ID: ${STRIPE_CONNECT_CLIENT_ID:-}
+      STRIPE_CONNECT_WEBHOOK_SECRET: ${STRIPE_CONNECT_WEBHOOK_SECRET:-}
       DASHBOARD_URL: ${DASHBOARD_URL:-https://painel.menooo.com}
       STORE_URL: ${STORE_URL:-https://menooo.com}
       ADMIN_URL: ${ADMIN_URL:-https://admin.menooo.com}
