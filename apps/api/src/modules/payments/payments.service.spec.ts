@@ -1,4 +1,19 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+
+describe('startOnboarding', () => {
+  const OLD = process.env.STRIPE_CONNECT_CLIENT_ID;
+  afterEach(() => {
+    process.env.STRIPE_CONNECT_CLIENT_ID = OLD;
+  });
+
+  it('responde 503 (não um Error cru) quando a feature está inerte', async () => {
+    delete process.env.STRIPE_CONNECT_CLIENT_ID;
+    const s = new PaymentsService({} as any, { emitNewOrder: jest.fn() } as any);
+    (s as any).stripe = {}; // simula STRIPE_SECRET_KEY configurada — só falta o client_id do Connect
+    await expect(s.startOnboarding('ten_1')).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+});
 
 describe('getStatus', () => {
   const OLD = process.env.STRIPE_CONNECT_CLIENT_ID;
