@@ -814,6 +814,7 @@ git commit -m "feat(orders): reembolso Stripe ao cancelar pedido pago online"
 **Files:**
 - Modify: `apps/storefront/src/app/[slug]/checkout/CheckoutClient.tsx`
 - Modify: onde o tipo da loja é definido, para incluir `onlinePaymentEnabled?: boolean` (grep pelo tipo `Store`/`store` usado no checkout)
+- Modify: `apps/storefront/src/app/[slug]/pedido/[token]/TrackClient.tsx` (limpar o carrinho só depois de o pagamento se confirmar — ver Step 3)
 
 **Interfaces:**
 - Consumes: `store.onlinePaymentEnabled`; a resposta de `POST /public/stores/:slug/orders` agora pode ter `checkoutUrl`.
@@ -834,16 +835,24 @@ git commit -m "feat(orders): reembolso Stripe ao cancelar pedido pago online"
 
 - [ ] **Step 3: Ramificar o `submit()`** (~linha 175). Depois do `api.post(... , { ..., paymentMethod: payment, ... })`, tratar `checkoutUrl`:
 
+**NÃO esvaziar o carrinho antes de o cliente pagar.** O `cancel_url` da sessão (Task 3) volta para
+`/{slug}/checkout?cancelado=1`: quem desistir no Stripe ou falhar o pagamento voltaria com o carrinho vazio
+e tinha de refazer a encomenda toda. No caminho online o `clear()` acontece só quando o pagamento se confirma,
+na página de acompanhamento (o `success_url` da Task 3 já traz `?pago=1`). O caminho offline fica igual.
+
 ```tsx
 const { data } = await api.post(`/public/stores/${slug}/orders`, payload);
 if (data.checkoutUrl) {
-  clear();                              // esvazia o carrinho
-  window.location.href = data.checkoutUrl; // vai para o Stripe do restaurante
+  window.location.href = data.checkoutUrl; // vai para o Stripe do restaurante (carrinho INTACTO)
   return;
 }
 clear();
 router.push(`/${slug}/pedido/${data.trackToken}`);
 ```
+
+E em `TrackClient.tsx`, limpar o carrinho quando o pedido chega confirmado. Não basta o `?pago=1` do URL
+(é controlado pelo cliente e um link antigo reaberto apagaria o carrinho de outra loja): exigir também que
+o carrinho seja mesmo desta loja (`useCartStore` guarda `storeSlug`) e que o pedido esteja pago.
 
 - [ ] **Step 4: Typecheck**
 
