@@ -212,9 +212,7 @@ export function CheckoutClient({ slug }: { slug: string }) {
         })),
       });
       if (data.checkoutUrl) {
-        // não esvaziar o carrinho aqui: se o cliente desistir/falhar no Stripe, o cancel_url
-        // devolve-o ao checkout e precisa do carrinho intacto para tentar de novo. Só se limpa
-        // quando o pagamento se confirma, em /pedido/[token] com ?pago=1.
+        clear();
         window.location.href = data.checkoutUrl;
         return;
       }
