@@ -1,4 +1,4 @@
-import { BadRequestException, Logger } from '@nestjs/common';
+import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { OrderStatus, OrderType, PaymentMethod, PaymentStatus } from '@prisma/client';
 import { OrdersService } from './orders.service';
 
@@ -45,7 +45,11 @@ function make() {
     sendOrderCompleted: jest.fn().mockResolvedValue(undefined),
     sendOrderCancelled: jest.fn().mockResolvedValue(undefined),
   };
-  const payments = { createOrderCheckout: jest.fn(), refundOrder: jest.fn() };
+  const payments = {
+    createOrderCheckout: jest.fn(),
+    refundOrder: jest.fn().mockResolvedValue(undefined),
+    isEnabled: jest.fn().mockReturnValue(true),
+  };
   const svc = new OrdersService(
     prisma as any,
     gateway as any,
@@ -53,7 +57,7 @@ function make() {
     mail as any,
     payments as any,
   );
-  return { svc, prisma, gateway, mail, base };
+  return { svc, prisma, gateway, mail, payments, base };
 }
 
 // Deixa correr o microtask do fire-and-forget antes de afirmar.
@@ -369,5 +373,141 @@ describe('OrdersService.updateStatus — não se confeciona o que não está pag
     const res = await svc.updateStatus('t1', 'o1', OrderStatus.ACCEPTED);
     await flush();
     expect(res).toEqual(expect.objectContaining({ status: OrderStatus.ACCEPTED }));
+  });
+});
+
+describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pago online', () => {
+  // Cancelar um pedido que o cliente já pagou tem de devolver o dinheiro. Mas nunca à custa
+  // de prender o pedido no painel: sem forma de reembolsar (sem payment intent, sem Stripe,
+  // ou o restaurante já desligou a conta) cancela-se na mesma e fica o erro no log.
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const pagoOnline = (over: Record<string, unknown> = {}) => ({
+    paymentMethod: PaymentMethod.CARD_ONLINE,
+    paymentStatus: PaymentStatus.PAID,
+    stripePaymentIntentId: 'pi_123',
+    tenant: { stripeConnectAccountId: 'acct_1' },
+    ...over,
+  });
+
+  it('ACCEPTED→CANCELLED de um CARD_ONLINE pago devolve o dinheiro e marca REFUNDED', async () => {
+    const { svc, prisma, payments, base } = make();
+    const row = { ...base, ...pagoOnline(), status: OrderStatus.ACCEPTED };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.CANCELLED });
+    await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
+    await flush();
+    expect(payments.refundOrder).toHaveBeenCalledTimes(1);
+    expect(payments.refundOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'o1', stripePaymentIntentId: 'pi_123' }),
+    );
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.CANCELLED, paymentStatus: PaymentStatus.REFUNDED },
+    });
+  });
+
+  it('PENDING→REJECTED de um CARD_ONLINE pago também devolve o dinheiro', async () => {
+    const { svc, prisma, payments, base } = make();
+    const row = { ...base, ...pagoOnline(), status: OrderStatus.PENDING };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.REJECTED });
+    await svc.updateStatus('t1', 'o1', OrderStatus.REJECTED);
+    await flush();
+    expect(payments.refundOrder).toHaveBeenCalledTimes(1);
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.REJECTED, paymentStatus: PaymentStatus.REFUNDED },
+    });
+  });
+
+  it('pedido a dinheiro (mesmo marcado PAID) não reembolsa nada', async () => {
+    const { svc, prisma, payments, base } = make();
+    const row = {
+      ...base,
+      paymentMethod: PaymentMethod.CASH,
+      paymentStatus: PaymentStatus.PAID,
+      status: OrderStatus.ACCEPTED,
+    };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.CANCELLED });
+    await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
+    await flush();
+    expect(payments.refundOrder).not.toHaveBeenCalled();
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.CANCELLED },
+    });
+  });
+
+  it('pago online mas sem payment intent: cancela na mesma, sem reembolso nem REFUNDED', async () => {
+    const { svc, prisma, payments, base } = make();
+    const row = { ...base, ...pagoOnline({ stripePaymentIntentId: null }), status: OrderStatus.ACCEPTED };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.CANCELLED });
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
+    await flush();
+    expect(payments.refundOrder).not.toHaveBeenCalled();
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.CANCELLED },
+    });
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.CANCELLED }));
+  });
+
+  it('restaurante já desligou o Stripe: cancela na mesma, sem reembolso nem REFUNDED', async () => {
+    const { svc, prisma, payments, base } = make();
+    const row = {
+      ...base,
+      ...pagoOnline({ tenant: { stripeConnectAccountId: null } }),
+      status: OrderStatus.ACCEPTED,
+    };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.CANCELLED });
+    const res = await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
+    await flush();
+    expect(payments.refundOrder).not.toHaveBeenCalled();
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.CANCELLED },
+    });
+    expect(res).toEqual(expect.objectContaining({ status: OrderStatus.CANCELLED }));
+  });
+
+  it('Stripe Connect desligado na config: cancela na mesma, sem reembolso', async () => {
+    const { svc, prisma, payments, base } = make();
+    payments.isEnabled.mockReturnValue(false);
+    const row = { ...base, ...pagoOnline(), status: OrderStatus.ACCEPTED };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.CANCELLED });
+    await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
+    await flush();
+    expect(payments.refundOrder).not.toHaveBeenCalled();
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { status: OrderStatus.CANCELLED },
+    });
+  });
+
+  it('se o reembolso rebentar, o erro sobe ao painel e o pedido NÃO muda de estado', async () => {
+    const { svc, prisma, payments, base } = make();
+    payments.refundOrder.mockRejectedValue(
+      new ServiceUnavailableException('Não deu para devolver o dinheiro no Stripe.'),
+    );
+    const row = { ...base, ...pagoOnline(), status: OrderStatus.ACCEPTED };
+    prisma.order.findFirst.mockResolvedValue(row);
+    await expect(svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED)).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(prisma.order.update).not.toHaveBeenCalled();
   });
 });

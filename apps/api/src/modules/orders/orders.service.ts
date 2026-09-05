@@ -278,7 +278,11 @@ export class OrdersService {
   // ==========================================================================
 
   async updateStatus(tenantId: string, id: string, status: OrderStatus) {
-    const order = await this.prisma.order.findFirst({ where: { id, tenantId } });
+    const order = await this.prisma.order.findFirst({
+      where: { id, tenantId },
+      // a conta ligada vem no mesmo select por causa do reembolso (ver mais abaixo)
+      include: { tenant: { select: { stripeConnectAccountId: true } } },
+    });
     if (!order) throw new NotFoundException('Encomenda não encontrada.');
 
     if (order.status === status) return this.getForTenant(tenantId, id);
@@ -311,7 +315,39 @@ export class OrdersService {
       }
     }
 
-    await this.prisma.order.update({ where: { id }, data: { status } });
+    // Recusar/cancelar um pedido que o cliente JÁ pagou online devolve-lhe o dinheiro.
+    // Só se tenta quando há mesmo por onde: sem payment intent, sem Connect configurado ou
+    // com o restaurante já desligado do Stripe o reembolso rebentava sempre e o pedido
+    // ficava impossível de cancelar no painel — nesses casos cancela-se na mesma e fica o
+    // erro no log (o dono devolve à mão). O reembolso corre ANTES de gravar o estado: se o
+    // Stripe recusar, o erro sobe ao painel (o dono tem de saber que o dinheiro não voltou)
+    // e o pedido fica exatamente como estava, nunca cancelado-mas-não-devolvido.
+    const refundable =
+      ABANDON_STATUSES.includes(status) &&
+      order.paymentMethod === PaymentMethod.CARD_ONLINE &&
+      order.paymentStatus === PaymentStatus.PAID;
+    let refunded = false;
+    if (refundable) {
+      if (
+        order.stripePaymentIntentId &&
+        order.tenant?.stripeConnectAccountId &&
+        this.payments.isEnabled()
+      ) {
+        await this.payments.refundOrder(order);
+        refunded = true;
+      } else {
+        this.logger.error(
+          `Pedido ${id} (tenant ${tenantId}) foi ${status} sem reembolso automático: ` +
+            'sem payment intent, sem Stripe Connect ou com a conta do restaurante desligada. ' +
+            'Devolver o dinheiro à mão no Stripe.',
+        );
+      }
+    }
+
+    await this.prisma.order.update({
+      where: { id },
+      data: refunded ? { status, paymentStatus: PaymentStatus.REFUNDED } : { status },
+    });
     const updated = await this.getForTenant(tenantId, id);
     this.gateway.emitOrderUpdated(tenantId, updated);
     void this.afterStatusChange(updated, status).catch((e) =>

@@ -773,13 +773,26 @@ git commit -m "feat(orders): pagamento CARD_ONLINE (checkoutUrl, emite so apos p
 Run: `PATH="$HOME/.local/node/bin:$HOME/Library/pnpm:$PATH" pnpm --filter @comanda/api test orders`
 Expected: FAIL no caso novo.
 
-- [ ] **Step 3: Implementar** — no método que cancela/rejeita a encomenda, antes/depois de gravar o estado cancelado:
+- [ ] **Step 3: Implementar** — no método que cancela/rejeita a encomenda, **antes** de gravar o estado cancelado (assim um reembolso falhado deixa o pedido exatamente como estava). `refundOrder` rebenta, por isso só se chama quando há mesmo por onde reembolsar — senão um pedido pago sem `stripePaymentIntentId`, ou de um restaurante que já desligou o Stripe, ficava impossível de cancelar no painel:
 
 ```ts
-if (order.paymentMethod === PaymentMethod.CARD_ONLINE && order.paymentStatus === PaymentStatus.PAID) {
-  await this.payments.refundOrder(order);
-  // marcar paymentStatus REFUNDED no mesmo update de estado
+const refundable =
+  ABANDON_STATUSES.includes(status) && // REJECTED | CANCELLED
+  order.paymentMethod === PaymentMethod.CARD_ONLINE &&
+  order.paymentStatus === PaymentStatus.PAID;
+let refunded = false;
+if (refundable) {
+  if (order.stripePaymentIntentId && order.tenant?.stripeConnectAccountId && this.payments.isEnabled()) {
+    await this.payments.refundOrder(order); // rebenta → erro sobe ao painel, pedido intacto
+    refunded = true;
+  } else {
+    this.logger.error(`Pedido ${id} ${status} sem reembolso automático — devolver à mão no Stripe.`);
+  }
 }
+await this.prisma.order.update({
+  where: { id },
+  data: refunded ? { status, paymentStatus: PaymentStatus.REFUNDED } : { status },
+});
 ```
 
 - [ ] **Step 4: Correr — deve passar**
