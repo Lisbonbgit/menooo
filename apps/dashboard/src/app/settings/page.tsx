@@ -31,6 +31,7 @@ import {
   useHours,
   useSetHours,
   useBillingConfig,
+  useConnectStatus,
   type OpeningHour,
   type TenantSettings,
 } from '@/lib/settings-hooks';
@@ -66,6 +67,20 @@ export default function SettingsPage() {
     if (p.get('billing') === 'success') {
       trackPurchase();
       toast.success('Subscrição ativada. Obrigado!');
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
+
+  // Volta do onboarding Stripe Connect: `?connect=success|error`.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const p = new URLSearchParams(window.location.search);
+    const connect = p.get('connect');
+    if (connect === 'success') {
+      toast.success('Stripe ligado! Já podes receber pagamentos online na tua loja.');
+      window.history.replaceState(null, '', window.location.pathname);
+    } else if (connect === 'error') {
+      toast.error('Não foi possível ligar o Stripe. Tenta outra vez.');
       window.history.replaceState(null, '', window.location.pathname);
     }
   }, []);
@@ -259,29 +274,8 @@ export default function SettingsPage() {
         />
       </section>
 
-      {/* pagamento online dos clientes — em breve */}
-      <section className="animate-fade-up mb-5 rounded-xl border border-line bg-white p-5 shadow-card">
-        <div className="flex items-start gap-3">
-          <span className="text-ink-mute">
-            <CreditCard size={17} />
-          </span>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-[16px] font-semibold leading-tight">
-                Pagamento online dos clientes
-              </h2>
-              <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-brand-dark">
-                Brevemente
-              </span>
-            </div>
-            <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-soft">
-              Em breve os teus clientes vão poder pagar por <strong>MB Way ou cartão</strong>{' '}
-              diretamente no checkout. Por agora, recebes na <strong>entrega ou no levantamento</strong>{' '}
-              — cada euro é teu, sem intermediários.
-            </p>
-          </div>
-        </div>
-      </section>
+      {/* pagamento online dos clientes — Stripe Connect */}
+      <ConnectCard />
 
       {/* subscrição */}
       {tenant.data && <BillingCard tenant={tenant.data} />}
@@ -597,6 +591,92 @@ function BillingCard({ tenant }: { tenant: TenantSettings }) {
               </p>
             )}
           </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function ConnectCard() {
+  const status = useConnectStatus();
+  const [busy, setBusy] = useState(false);
+
+  async function ligar() {
+    setBusy(true);
+    try {
+      const { data } = await api.post('/payments/connect/onboard');
+      window.location.href = data.url;
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message ?? 'Não foi possível abrir o Stripe.');
+      setBusy(false);
+    }
+  }
+
+  async function desligar() {
+    if (
+      !confirm(
+        'Desligar o Stripe? Se desligares, deixas de poder devolver o dinheiro das encomendas já pagas por aqui.',
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await api.delete('/payments/connect');
+      toast.success('Stripe desligado.');
+      await status.refetch();
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message ?? 'Não foi possível desligar o Stripe.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // inerte sem STRIPE_CONNECT_CLIENT_ID configurado — nem mostra o cartão
+  if (!status.data?.enabled) return null;
+
+  return (
+    <section className="animate-fade-up mb-5 rounded-xl border border-line bg-white p-5 shadow-card">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <span className="text-ink-mute">
+            <CreditCard size={17} />
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-[16px] font-semibold leading-tight">
+                Pagamento online dos clientes
+              </h2>
+              {status.data.connected && (
+                <span className="flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-1 text-[11px] font-semibold text-green-800">
+                  <Check size={12} /> Ligado
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-soft">
+              {status.data.connected
+                ? 'Os teus clientes já podem pagar por cartão e MB Way no checkout. O dinheiro vai direto para ti, sem comissões do Menooo.'
+                : 'Aceita cartão e MB Way na tua loja. O dinheiro vai direto para ti, sem comissões do Menooo.'}
+            </p>
+          </div>
+        </div>
+
+        {status.data.connected ? (
+          <button
+            onClick={desligar}
+            disabled={busy}
+            className="rounded-xl border border-line bg-white px-4 py-2.5 text-[13px] font-medium shadow-card transition-colors hover:border-red-300 hover:text-red-700 disabled:opacity-60"
+          >
+            {busy ? 'A desligar…' : 'Desligar'}
+          </button>
+        ) : (
+          <button
+            onClick={ligar}
+            disabled={busy}
+            className="flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-[13.5px] font-semibold text-white shadow-lift transition-all hover:bg-brand-dark disabled:opacity-60"
+          >
+            <Sparkles size={15} />
+            {busy ? 'A abrir…' : 'Ligar pagamentos com Stripe'}
+          </button>
         )}
       </div>
     </section>

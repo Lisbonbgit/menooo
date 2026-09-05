@@ -40,6 +40,18 @@ export function useBillingConfig() {
   });
 }
 
+export function useConnectStatus() {
+  return useQuery({
+    queryKey: ['connect-status'],
+    queryFn: async () =>
+      (
+        await api.get<{ connected: boolean; chargesEnabled: boolean; enabled: boolean }>(
+          '/payments/connect/status',
+        )
+      ).data,
+  });
+}
+
 export interface OpeningHour {
   id?: string;
   weekday: number;
