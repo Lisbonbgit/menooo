@@ -20,6 +20,7 @@ function make() {
   const prisma = {
     order: {
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
       update: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
@@ -562,5 +563,28 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
       ServiceUnavailableException,
     );
     expect(prisma.order.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('OrdersService.getPublicTracking', () => {
+  it('devolve o estado do pagamento (a página só limpa o carrinho com o pedido PAGO)', async () => {
+    const { svc, prisma } = make();
+    prisma.order.findUnique.mockResolvedValue({
+      number: 42,
+      status: OrderStatus.PENDING,
+      type: OrderType.PICKUP,
+      createdAt: new Date(),
+      total: 17,
+      paymentStatus: PaymentStatus.PAID,
+      tenant: { name: 'Pizzaria Demo', slug: 'pizzaria-demo' },
+      items: [{ name: 'Margherita', quantity: 2 }],
+    });
+
+    const res = await svc.getPublicTracking('tok_1');
+
+    expect(res.paymentStatus).toBe(PaymentStatus.PAID);
+    expect(prisma.order.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ select: expect.objectContaining({ paymentStatus: true }) }),
+    );
   });
 });

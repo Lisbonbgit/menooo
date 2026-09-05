@@ -73,6 +73,7 @@ export interface OrderTracking {
   type: 'DELIVERY' | 'PICKUP';
   createdAt: string;
   total: number;
+  paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED';
   restaurantName: string;
   slug: string;
   items: { name: string; quantity: number }[];

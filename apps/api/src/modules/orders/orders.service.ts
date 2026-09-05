@@ -545,6 +545,7 @@ export class OrdersService {
         type: true,
         createdAt: true,
         total: true,
+        paymentStatus: true,
         tenant: { select: { name: true, slug: true } },
         items: { select: { name: true, quantity: true } },
       },
@@ -556,6 +557,8 @@ export class OrdersService {
       type: order.type,
       createdAt: order.createdAt,
       total: Number(order.total),
+      // a página de acompanhamento só limpa o carrinho quando o pagamento se confirma
+      paymentStatus: order.paymentStatus,
       restaurantName: order.tenant.name,
       slug: order.tenant.slug,
       items: order.items.map((i) => ({ name: i.name, quantity: i.quantity })),

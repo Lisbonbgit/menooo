@@ -212,7 +212,9 @@ export function CheckoutClient({ slug }: { slug: string }) {
         })),
       });
       if (data.checkoutUrl) {
-        clear();
+        // carrinho INTACTO: o cancel_url do Stripe volta a este checkout (?cancelado=1) e quem
+        // desista teria de refazer a encomenda toda. Limpa-se no acompanhamento, quando o
+        // pagamento se confirma.
         window.location.href = data.checkoutUrl;
         return;
       }

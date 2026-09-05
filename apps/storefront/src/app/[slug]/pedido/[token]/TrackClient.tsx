@@ -1,6 +1,8 @@
 'use client';
 
+import { useEffect } from 'react';
 import { useOrderTracking, useStore } from '@/lib/store-hooks';
+import { useCartStore } from '@/lib/cart-store';
 import { stepsFor, currentStepIndex, isNegative } from '@/lib/order-status';
 import { StoreTheme } from '@/components/StoreTheme';
 
@@ -9,6 +11,19 @@ export function TrackClient({ slug, token }: { slug: string; token: string }) {
   // Independente do fetch do pedido — a loja tem o seu próprio pedido, e o tema tem de se
   // aplicar mesmo nos estados de carregamento/erro (mesmo padrão do ReservaClient).
   const store = useStore(slug);
+
+  // O carrinho do pagamento online só se esvazia aqui, quando o dinheiro entra mesmo — o
+  // checkout redireciona para o Stripe com o carrinho intacto, para quem desistir não ter de
+  // refazer a encomenda. As três condições são todas precisas: o `?pago=1` sozinho é do
+  // cliente (reabrir um link antigo apagaria o carrinho de OUTRA loja), daí exigir também que
+  // o carrinho seja desta loja e que o servidor confirme o pagamento.
+  const pago = data?.paymentStatus === 'PAID';
+  useEffect(() => {
+    if (!pago) return;
+    if (new URLSearchParams(window.location.search).get('pago') !== '1') return;
+    const cart = useCartStore.getState();
+    if (cart.storeSlug === slug) cart.clear();
+  }, [pago, slug]);
 
   if (isLoading)
     return (
