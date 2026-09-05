@@ -278,6 +278,21 @@ export class OrdersService {
   // ==========================================================================
 
   async updateStatus(tenantId: string, id: string, status: OrderStatus) {
+    // Duas passagens no máximo: o webhook do pagamento pode entrar entre a leitura e a
+    // gravação e mudar a decisão do reembolso. À segunda já se lê o estado novo.
+    const done =
+      (await this.applyStatus(tenantId, id, status)) ??
+      (await this.applyStatus(tenantId, id, status));
+    if (!done) {
+      throw new ServiceUnavailableException(
+        'O pagamento desta encomenda mudou mesmo agora. Tenta outra vez.',
+      );
+    }
+    return done;
+  }
+
+  /** Uma passagem da mudança de estado. `null` = o pagamento mudou debaixo dos pés. */
+  private async applyStatus(tenantId: string, id: string, status: OrderStatus) {
     const order = await this.prisma.order.findFirst({
       where: { id, tenantId },
       // a conta ligada vem no mesmo select por causa do reembolso (ver mais abaixo)
@@ -344,10 +359,15 @@ export class OrdersService {
       }
     }
 
-    await this.prisma.order.update({
-      where: { id },
+    // Grava condicionado ao pagamento que LEMOS — foi ele que decidiu o reembolso acima. Se o
+    // webhook do Stripe entrar entretanto, esta gravação não apanha nada e recomeça-se com o
+    // estado novo: senão o pedido ficava recusado E pago, sem o dinheiro voltar ao cliente e
+    // sem sequer um aviso no log (o `refundable` foi calculado a falso).
+    const saved = await this.prisma.order.updateMany({
+      where: { id, paymentStatus: order.paymentStatus },
       data: refunded ? { status, paymentStatus: PaymentStatus.REFUNDED } : { status },
     });
+    if (saved.count === 0) return null;
     const updated = await this.getForTenant(tenantId, id);
     this.gateway.emitOrderUpdated(tenantId, updated);
     void this.afterStatusChange(updated, status).catch((e) =>

@@ -172,7 +172,7 @@ describe('OrdersService.updateStatus — guarda "exige estafeta"', () => {
     await expect(svc.updateStatus('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY)).rejects.toBeInstanceOf(
       BadRequestException,
     );
-    expect(prisma.order.update).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
   });
 
   it('permite READY→OUT_FOR_DELIVERY num DELIVERY sem courierId, quando a loja NÃO tem estafetas ativos', async () => {
@@ -184,7 +184,7 @@ describe('OrdersService.updateStatus — guarda "exige estafeta"', () => {
     prisma.courier.count.mockResolvedValueOnce(0); // loja sem estafetas cadastrados/ativos
     const res = await svc.updateStatus('t1', 'o1', OrderStatus.OUT_FOR_DELIVERY);
     expect(prisma.courier.count).toHaveBeenCalledWith({ where: { tenantId: 't1', active: true } });
-    expect(prisma.order.update).toHaveBeenCalledWith({
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
       where: { id: 'o1' },
       data: { status: OrderStatus.OUT_FOR_DELIVERY },
     });
@@ -325,7 +325,7 @@ describe('OrdersService.updateStatus — não se confeciona o que não está pag
     const err: any = await svc.updateStatus('t1', 'o1', OrderStatus.ACCEPTED).catch((e) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect(err.message).toContain('ainda não foi paga');
-    expect(prisma.order.update).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
   });
 
   it('recusa ACCEPTED→PREPARING num CARD_ONLINE cujo pagamento falhou', async () => {
@@ -338,7 +338,7 @@ describe('OrdersService.updateStatus — não se confeciona o que não está pag
     await expect(svc.updateStatus('t1', 'o1', OrderStatus.PREPARING)).rejects.toBeInstanceOf(
       BadRequestException,
     );
-    expect(prisma.order.update).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
   });
 
   it('deixa RECUSAR um CARD_ONLINE por pagar (não pode ficar preso)', async () => {
@@ -349,8 +349,8 @@ describe('OrdersService.updateStatus — não se confeciona o que não está pag
       .mockResolvedValue({ ...row, status: OrderStatus.REJECTED });
     const res = await svc.updateStatus('t1', 'o1', OrderStatus.REJECTED);
     await flush();
-    expect(prisma.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PENDING },
       data: { status: OrderStatus.REJECTED },
     });
     expect(res).toEqual(expect.objectContaining({ status: OrderStatus.REJECTED }));
@@ -408,8 +408,8 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     expect(payments.refundOrder).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'o1', stripePaymentIntentId: 'pi_123' }),
     );
-    expect(prisma.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
       data: { status: OrderStatus.CANCELLED, paymentStatus: PaymentStatus.REFUNDED },
     });
   });
@@ -423,8 +423,8 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     await svc.updateStatus('t1', 'o1', OrderStatus.REJECTED);
     await flush();
     expect(payments.refundOrder).toHaveBeenCalledTimes(1);
-    expect(prisma.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
       data: { status: OrderStatus.REJECTED, paymentStatus: PaymentStatus.REFUNDED },
     });
   });
@@ -443,8 +443,8 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
     await flush();
     expect(payments.refundOrder).not.toHaveBeenCalled();
-    expect(prisma.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
       data: { status: OrderStatus.CANCELLED },
     });
   });
@@ -458,8 +458,8 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     const res = await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
     await flush();
     expect(payments.refundOrder).not.toHaveBeenCalled();
-    expect(prisma.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
       data: { status: OrderStatus.CANCELLED },
     });
     expect(res).toEqual(expect.objectContaining({ status: OrderStatus.CANCELLED }));
@@ -478,8 +478,8 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     const res = await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
     await flush();
     expect(payments.refundOrder).not.toHaveBeenCalled();
-    expect(prisma.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
       data: { status: OrderStatus.CANCELLED },
     });
     expect(res).toEqual(expect.objectContaining({ status: OrderStatus.CANCELLED }));
@@ -495,9 +495,59 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     await svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED);
     await flush();
     expect(payments.refundOrder).not.toHaveBeenCalled();
-    expect(prisma.order.update).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
       data: { status: OrderStatus.CANCELLED },
+    });
+  });
+
+  // Fixa a condição ABANDON_STATUSES do `refundable`: aceitar um pedido pago é o caminho
+  // normal e NUNCA pode devolver o dinheiro ao cliente. Sem este caso, apagar essa condição
+  // não partia nada — e um "Aceitar" passava a reembolsar.
+  it('ACEITAR um CARD_ONLINE pago não devolve nada ao cliente', async () => {
+    const { svc, prisma, payments, base } = make();
+    const row = { ...base, ...pagoOnline(), status: OrderStatus.PENDING };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, status: OrderStatus.ACCEPTED });
+    await svc.updateStatus('t1', 'o1', OrderStatus.ACCEPTED);
+    await flush();
+    expect(payments.refundOrder).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
+      data: { status: OrderStatus.ACCEPTED },
+    });
+  });
+
+  // Corrida com o webhook do Stripe: o `refundable` decide-se pelo paymentStatus LIDO. Se o
+  // dinheiro entrar entre a leitura e a gravação, gravar à bruta deixava o pedido RECUSADO e
+  // PAGO sem reembolso nenhum (e sem sequer um aviso no log).
+  it('pagamento entra entre a leitura e a gravação: recomeça e devolve o dinheiro', async () => {
+    const { svc, prisma, payments, base } = make();
+    const porPagar = {
+      ...base,
+      ...pagoOnline({ paymentStatus: PaymentStatus.PENDING, stripePaymentIntentId: null }),
+      status: OrderStatus.PENDING,
+    };
+    const pago = { ...base, ...pagoOnline(), status: OrderStatus.PENDING };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(porPagar) // 1.ª leitura: ainda por pagar
+      .mockResolvedValueOnce(pago) // o webhook entrou: na 2.ª volta já está pago
+      .mockResolvedValue({ ...pago, status: OrderStatus.REJECTED, paymentStatus: PaymentStatus.REFUNDED });
+    // a gravação condicionada ao pagamento lido não apanha o pedido
+    prisma.order.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await svc.updateStatus('t1', 'o1', OrderStatus.REJECTED);
+    await flush();
+
+    expect(prisma.order.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: 'o1', paymentStatus: PaymentStatus.PENDING },
+      data: { status: OrderStatus.REJECTED },
+    });
+    expect(payments.refundOrder).toHaveBeenCalledTimes(1);
+    expect(prisma.order.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 'o1', paymentStatus: PaymentStatus.PAID },
+      data: { status: OrderStatus.REJECTED, paymentStatus: PaymentStatus.REFUNDED },
     });
   });
 
@@ -511,6 +561,6 @@ describe('OrdersService.updateStatus — reembolso ao cancelar/recusar pedido pa
     await expect(svc.updateStatus('t1', 'o1', OrderStatus.CANCELLED)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
-    expect(prisma.order.update).not.toHaveBeenCalled();
+    expect(prisma.order.updateMany).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { PaymentStatus, OrderStatus } from '@prisma/client';
 
@@ -229,6 +229,58 @@ describe('handleConnectWebhook', () => {
     // nada gravado: na repetição do evento o pedido ainda está PENDING e tenta-se outra vez
     expect(prisma.order.updateMany).not.toHaveBeenCalled();
     expect(gateway.emitNewOrder).not.toHaveBeenCalled();
+  });
+
+  // A leitura do pedido e a gravação do PAID não são o mesmo instante: o painel pode recusar
+  // o pedido exatamente no meio. Sem o estado na guarda atómica, o webhook marcava PAID e
+  // mandava para a cozinha um pedido já recusado — com o cliente cobrado e sem reembolso.
+  it('recusado no painel ENTRE a leitura e a gravação: devolve o dinheiro e não emite', async () => {
+    const { svc, prisma, gateway } = svcWith(orderRow());
+    prisma.tenant.findUnique.mockResolvedValue({ stripeConnectAccountId: ACCT });
+    prisma.order.findUnique
+      .mockResolvedValueOnce(orderRow()) // leitura do evento: ainda de pé
+      .mockResolvedValueOnce(orderRow({ status: OrderStatus.REJECTED })); // releitura: já recusado
+    prisma.order.updateMany.mockResolvedValueOnce({ count: 0 }); // a guarda não o apanha
+
+    await svc.handleConnectWebhook(Buffer.from('{}'), 'sig');
+
+    expect(prisma.order.updateMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { notIn: [OrderStatus.REJECTED, OrderStatus.CANCELLED] },
+        }),
+      }),
+    );
+    expect((svc as any).stripe.refunds.create).toHaveBeenCalledWith(
+      { payment_intent: 'pi_1' },
+      { stripeAccount: ACCT, idempotencyKey: 'refund_pi_1' },
+    );
+    expect(gateway.emitNewOrder).not.toHaveBeenCalled();
+  });
+
+  // Sem payment intent não há por onde devolver pelo código. Rebentar aqui só fazia o Stripe
+  // repetir o evento até desistir, com o pedido PENDING e o dinheiro do cliente retido — e
+  // sem log nenhum (o Nest não regista HttpExceptions).
+  it('pedido recusado e evento sem payment intent: grava, avisa no log e não rebenta', async () => {
+    const erro = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { svc, prisma, gateway } = svcWith(
+      orderRow({ status: OrderStatus.REJECTED }),
+      evt('checkout.session.completed', { payment_intent: null }),
+    );
+
+    await expect(svc.handleConnectWebhook(Buffer.from('{}'), 'sig')).resolves.toBeUndefined();
+
+    expect((svc as any).stripe.refunds.create).not.toHaveBeenCalled();
+    expect(erro).toHaveBeenCalledWith(expect.stringContaining('à mão'));
+    expect(prisma.order.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'ord_1', paymentStatus: PaymentStatus.PENDING }),
+        data: expect.objectContaining({ paymentStatus: PaymentStatus.PAID }),
+      }),
+    );
+    expect(gateway.emitNewOrder).not.toHaveBeenCalled();
+    erro.mockRestore();
   });
 
   it('falha em vez de dar o evento por entregue quando falta o segredo do webhook', async () => {

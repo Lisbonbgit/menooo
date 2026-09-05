@@ -4,10 +4,14 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { OrderStatus } from '@prisma/client';
 import Stripe from 'stripe';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersGateway } from '../orders/orders.gateway';
 import { signState, verifyState } from './state.util';
+
+/** Estados em que o pedido já não vai ser feito — dinheiro que entre depois volta ao cliente. */
+const ABANDONED: OrderStatus[] = [OrderStatus.REJECTED, OrderStatus.CANCELLED];
 
 @Injectable()
 export class PaymentsService {
@@ -221,27 +225,32 @@ export class PaymentsService {
       // O painel pode recusar/cancelar um CARD_ONLINE ainda por pagar (senão ficava preso
       // para sempre). Se o dinheiro entrar depois disso — MB Way/Multibanco, ou o cliente
       // que acaba o checkout numa aba ainda aberta — o pedido não pode cair na cozinha nem
-      // ficar com o dinheiro do cliente: devolve-se já. O reembolso corre ANTES de gravar,
-      // por isso um erro do Stripe deixa o pedido PENDING e o Stripe repete o evento (o
-      // reembolso é idempotente pelo payment_intent, não devolve duas vezes).
-      if (order.status === 'REJECTED' || order.status === 'CANCELLED') {
-        await this.refundOrder({ stripePaymentIntentId: paymentIntentId, tenantId: order.tenantId });
-        await this.prisma.order.updateMany({
-          where: { id: orderId, paymentStatus: 'PENDING' },
-          data: { paymentStatus: 'REFUNDED', stripePaymentIntentId: paymentIntentId },
-        });
-        this.logger.warn(
-          `Pedido ${orderId} já estava ${order.status} quando o pagamento entrou — dinheiro devolvido ao cliente.`,
-        );
+      // ficar com o dinheiro do cliente: devolve-se já.
+      if (ABANDONED.includes(order.status)) {
+        await this.refundAbandoned(orderId, order.tenantId, order.status, paymentIntentId);
         return;
       }
 
-      // guarda atómica: só quem apanhar o pedido ainda PENDING é que emite
+      // Guarda atómica: só emite quem apanhar o pedido ainda PENDING **e ainda de pé**. O
+      // estado entra na condição de propósito — a recusa no painel pode cair exatamente
+      // entre a leitura acima e esta gravação, e sem ele marcava-se PAID e mandava-se para
+      // a cozinha um pedido já recusado, com o cliente cobrado e sem reembolso.
       const claimed = await this.prisma.order.updateMany({
-        where: { id: orderId, paymentStatus: 'PENDING' },
+        where: { id: orderId, paymentStatus: 'PENDING', status: { notIn: ABANDONED } },
         data: { paymentStatus: 'PAID', stripePaymentIntentId: paymentIntentId },
       });
-      if (claimed.count === 0) return; // outra entrega do mesmo evento já tratou
+      if (claimed.count === 0) {
+        // Ou outra entrega do mesmo evento já tratou o pedido, ou ele foi recusado/cancelado
+        // no meio disto. Só a releitura distingue os dois — e o 2.º caso tem de devolver.
+        const fresh = await this.prisma.order.findUnique({
+          where: { id: orderId },
+          select: { status: true, paymentStatus: true },
+        });
+        if (fresh && fresh.paymentStatus === 'PENDING' && ABANDONED.includes(fresh.status)) {
+          await this.refundAbandoned(orderId, order.tenantId, fresh.status, paymentIntentId);
+        }
+        return;
+      }
 
       // o painel e a impressão iteram order.items — tem de ir completo
       const updated = await this.prisma.order.findUnique({
@@ -266,6 +275,41 @@ export class PaymentsService {
         data: { paymentStatus: 'FAILED' },
       });
     }
+  }
+
+  /**
+   * O dinheiro entrou num pedido que já ninguém vai fazer (recusado/cancelado no painel).
+   * O reembolso corre ANTES de gravar: um erro do Stripe deixa o pedido PENDING e o Stripe
+   * repete o evento (o reembolso é idempotente pelo payment_intent, não devolve duas vezes).
+   * Sem payment intent não há por onde devolver pelo código — aí fica o erro no log para o
+   * dono devolver à mão e o pedido fica PAGO (é a verdade: o dinheiro entrou), porque
+   * rebentar só punha o Stripe a repetir o evento até desistir, sem ninguém ficar a saber.
+   */
+  private async refundAbandoned(
+    orderId: string,
+    tenantId: string,
+    status: OrderStatus,
+    paymentIntentId: string | null,
+  ): Promise<void> {
+    if (!paymentIntentId) {
+      this.logger.error(
+        `Pedido ${orderId} já estava ${status} quando o pagamento entrou e o evento não traz ` +
+          'payment intent — devolver o dinheiro ao cliente à mão no Stripe.',
+      );
+      await this.prisma.order.updateMany({
+        where: { id: orderId, paymentStatus: 'PENDING' },
+        data: { paymentStatus: 'PAID' },
+      });
+      return;
+    }
+    await this.refundOrder({ stripePaymentIntentId: paymentIntentId, tenantId });
+    await this.prisma.order.updateMany({
+      where: { id: orderId, paymentStatus: 'PENDING' },
+      data: { paymentStatus: 'REFUNDED', stripePaymentIntentId: paymentIntentId },
+    });
+    this.logger.warn(
+      `Pedido ${orderId} já estava ${status} quando o pagamento entrou — dinheiro devolvido ao cliente.`,
+    );
   }
 
   /**

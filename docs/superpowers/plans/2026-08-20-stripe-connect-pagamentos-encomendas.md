@@ -782,7 +782,7 @@ const refundable =
   order.paymentStatus === PaymentStatus.PAID;
 let refunded = false;
 if (refundable) {
-  if (order.stripePaymentIntentId && order.tenant?.stripeConnectAccountId && this.payments.isEnabled()) {
+  if (order.stripePaymentIntentId && order.tenant?.stripeConnectAccountId && this.payments.canRefund()) {
     await this.payments.refundOrder(order); // rebenta → erro sobe ao painel, pedido intacto
     refunded = true;
   } else {
