@@ -48,7 +48,9 @@ export class PaymentsService {
   }
 
   async startOnboarding(tenantId: string): Promise<{ url: string }> {
-    if (!this.isEnabled()) throw new Error('Pagamentos Connect indisponíveis.');
+    if (!this.isEnabled()) {
+      throw new ServiceUnavailableException('Pagamentos Connect indisponíveis.');
+    }
     const params = new URLSearchParams({
       response_type: 'code',
       client_id: process.env.STRIPE_CONNECT_CLIENT_ID as string,
@@ -85,7 +87,9 @@ export class PaymentsService {
     }
   }
 
-  async getStatus(tenantId: string): Promise<{ connected: boolean; chargesEnabled: boolean }> {
+  async getStatus(
+    tenantId: string,
+  ): Promise<{ connected: boolean; chargesEnabled: boolean; enabled: boolean }> {
     const t = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { stripeConnectAccountId: true, stripeChargesEnabled: true },
@@ -93,6 +97,7 @@ export class PaymentsService {
     return {
       connected: !!t?.stripeConnectAccountId,
       chargesEnabled: !!t?.stripeChargesEnabled,
+      enabled: this.isEnabled(),
     };
   }
 
